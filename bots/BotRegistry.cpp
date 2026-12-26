@@ -11,6 +11,7 @@
 #include "AlphaBetaV4.h"
 #include "KillerV5.h"
 #include "QuiescenceV6.h"
+#include "PieceSquareV7.h"
 #include <algorithm>
 
 // Adds (or replaces) a factory under a name.
@@ -59,5 +60,6 @@ BotRegistry BotRegistry::make_default() {
     registry.register_bot("AlphaBetaV4", [](int think_time_ms) { return new AlphaBetaV4(think_time_ms); });
     registry.register_bot("KillerV5", [](int think_time_ms) { return new KillerV5(think_time_ms); });
     registry.register_bot("QuiescenceV6", [](int think_time_ms) { return new QuiescenceV6(think_time_ms); });
+    registry.register_bot("PieceSquareV7", [](int think_time_ms) { return new PieceSquareV7(think_time_ms); });
     return registry;
 }
