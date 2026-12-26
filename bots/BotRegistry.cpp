@@ -13,6 +13,8 @@
 #include "QuiescenceV6.h"
 #include "PieceSquareV7.h"
 #include "TranspositionV8.h"
+#include "NullMoveV9.h"
+#include "EndgameEvalV10.h"
 #include <algorithm>
 
 // Adds (or replaces) a factory under a name.
@@ -63,5 +65,7 @@ BotRegistry BotRegistry::make_default() {
     registry.register_bot("QuiescenceV6", [](int think_time_ms) { return new QuiescenceV6(think_time_ms); });
     registry.register_bot("PieceSquareV7", [](int think_time_ms) { return new PieceSquareV7(think_time_ms); });
     registry.register_bot("TranspositionV8", [](int think_time_ms) { return new TranspositionV8(think_time_ms); });
+    registry.register_bot("NullMoveV9", [](int think_time_ms) { return new NullMoveV9(think_time_ms); });
+    registry.register_bot("EndgameEvalV10", [](int think_time_ms) { return new EndgameEvalV10(think_time_ms); });
     return registry;
 }
