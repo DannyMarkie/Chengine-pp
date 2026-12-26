@@ -1,3 +1,6 @@
 *.o
+*.d
 *.exe
+/build/
+/tests/build/
 /.vscode

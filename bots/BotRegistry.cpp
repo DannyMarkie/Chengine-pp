@@ -1,0 +1,54 @@
+/**
+ * @file BotRegistry.cpp
+ * @brief Implementation of @ref BotRegistry.
+ */
+
+#include "BotRegistry.h"
+#include "RandomBot.h"
+#include "NegamaxV1.h"
+#include "IterativeDeepeningV2.h"
+#include <algorithm>
+
+// Adds (or replaces) a factory under a name.
+void BotRegistry::register_bot(const string& name, BotCreator creator) {
+    this->creators[name] = creator;
+}
+
+// Creates a fresh bot, or returns nullptr when the name is not registered. The registry is only
+// read here, so concurrent calls from worker threads are safe.
+Bot* BotRegistry::create(const string& name, int think_time_ms) const {
+    auto it = this->creators.find(name);
+    if (it == this->creators.end()) {
+        return nullptr;
+    }
+    return it->second(think_time_ms);
+}
+
+// True when a factory is registered for the name.
+bool BotRegistry::contains(const string& name) const {
+    return this->creators.find(name) != this->creators.end();
+}
+
+// Sorted list of every registered name.
+vector<string> BotRegistry::names() const {
+    vector<string> result;
+    result.reserve(this->creators.size());
+    for (const auto& entry : this->creators) {
+        result.push_back(entry.first);
+    }
+    sort(result.begin(), result.end());
+    return result;
+}
+
+// Registers every shipped bot. IterativeDeepeningV2 maps --think-ms to its game budget
+// (think_time_ms * 30; the default 60000 ms reproduces a ~2 s per-move budget when no clock is
+// active) and also receives the explicit per-move cap for clocked play.
+BotRegistry BotRegistry::make_default() {
+    BotRegistry registry;
+    registry.register_bot("RandomBot", [](int) { return new RandomBot(); });
+    registry.register_bot("NegamaxV1", [](int) { return new NegamaxV1(); });
+    registry.register_bot("IterativeDeepeningV2", [](int think_time_ms) {
+        return new IterativeDeepeningV2(think_time_ms > 0 ? think_time_ms * 30 : 60000, think_time_ms);
+    });
+    return registry;
+}

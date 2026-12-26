@@ -1,17 +1,15 @@
+/**
+ * @file Move.cpp
+ * @brief Out-of-line part of the @ref Move value type.
+ *
+ * Both constructors live in Move.h so that building a move is inlined everywhere; only the
+ * comparison stays here.
+ */
+
 #include "Move.h"
 
-Move::Move(int start_square, int end_square, int moved_piece, int captured_piece, int flag) 
-: start_square(start_square), end_square(end_square), moved_piece(moved_piece), captured_piece(captured_piece), flag(flag) 
-{
-    return;
-}
-
-Move::Move()
-: start_square(0), end_square(0), moved_piece(0), captured_piece(0), flag(0)
-{
-    return;
-}
-
+// Two moves are the same when they move the same piece between the same squares with the same
+// flag and capture the same piece. moved_piece is intentionally not compared (see Move.h).
 bool Move::operator== (const Move &m) {
     bool has_same_starting_position = (this->start_square == m.start_square);
     bool has_same_end_position = (this->end_square == m.end_square);

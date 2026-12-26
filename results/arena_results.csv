@@ -1,0 +1,2 @@
+timestamp,bot_a,bot_b,games,a_wins,b_wins,draws,a_white_wins,a_white_losses,a_black_wins,a_black_losses,time_ms,increment_ms,elapsed_ms
+2026-12-26T19:58:43,NegamaxV1,RandomBot,20,20,0,0,10,0,10,0,60000,0,4741
