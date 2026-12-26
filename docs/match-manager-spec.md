@@ -88,7 +88,7 @@ is unsuitable for measuring skill because:
 | FR-9 | **Results file.** After a run, append exactly one CSV row to the results file (default `results/arena_results.csv`, created together with its directory and a header row when missing). The row holds timestamp, bot names, games, bot-A wins, bot-B wins, draws, bot-A wins/losses as White, bot-A wins/losses as Black, elapsed milliseconds. |
 | FR-10 | **Score display.** A `--show-records` mode reads the results file and prints (a) every recorded run as a table line, (b) head-to-head totals per bot pair, (c) per-bot totals with games, wins, draws, losses and score percentage. Missing or malformed rows are skipped with a warning, never a crash. |
 | FR-11 | **CLI in `main.cpp`.** No arguments keeps the current rendered `Match` game. New flags: `--arena <botA> <botB>`, `--games N` (default 10), `--time-ms N` (default 60000 = 1 minute per player; `0` = no clock), `--increment-ms N` (default 0), `--think-ms N`, `--ply-cap N` (default 512), `--openings FILE`, `--fen FEN`, `--results-file PATH`, `--no-record`, `--verbose`, `--watch`, `--move-delay-ms N`, `--end-delay-ms N`, `--threads N`, `--list-bots`, `--show-records`, `--bot NAME` (filter for `--show-records`), `--help`. Unknown flags or bad values print usage and exit non-zero. |
-| FR-12 | **Console summary.** After a run the manager prints, per pair: the per-player time control, games, bot-A wins, bot-B wins, draws, bot-A score percentage, white/black split and elapsed time, e.g. `AlphaBetaV3 vs IterativeDeepeningV2: 20 games @ 1m+0s  A +14  B +4  =2  (75.0%)  elapsed 42.3s`. |
+| FR-12 | **Console summary.** After a run the manager prints, per pair: the per-player time control, games, bot-A wins, bot-B wins, draws, bot-A score percentage, white/black split and elapsed time, e.g. `AlphaBetaV4 vs IterativeDeepeningV2: 20 games @ 1m+0s  A +14  B +4  =2  (75.0%)  elapsed 42.3s`. |
 | FR-13 | **Per-move think cap (`--think-ms`).** Optional per-move budget override (default 0 = bots use their own default or the clock). Bot factories receive the value; `IterativeDeepeningV2` maps it to its game budget (`think_ms * 30`) when non-zero. Bots that honour both the cap and the clock clamp to the remaining clock (FR-20). |
 | FR-14 | **Spectator mode (`--watch`).** When `--watch` is set, the arena plays the games **sequentially** and renders each game live in the SFML window (the existing `Renderer`, one window, on the main thread): the initial position is drawn, every move is drawn and the window's events are pumped so it stays responsive, and the final position is drawn before moving on. Without `--watch` the arena stays headless and silent (FR-1). |
 | FR-15 | **Watch pacing and window close.** `--watch` uses `--move-delay-ms N` (default 100 ms, `0` = redraw as fast as possible) after every rendered move, no start-up delay, and `--end-delay-ms N` (default 1500 ms) on the final position between games. If the user closes the window during a watched run, the current game continues **headless** and the remaining games are played headless; the run still finishes, records the result and exits 0. |
@@ -311,12 +311,12 @@ concurrency). `--help` prints usage; invalid input exits non-zero, including `--
 with `--threads > 1` and a negative time or increment.
 
 ```powershell
-.\main.exe --arena NegamaxV1 AlphaBetaV3 --games 10 --watch          # watch every game live (1 min/player)
-.\main.exe --arena NegamaxV1 AlphaBetaV3 --games 10 --watch --think-ms 500 --move-delay-ms 150
-.\main.exe --arena NegamaxV1 AlphaBetaV3 --games 10 --time-ms 30000 --increment-ms 1000
-.\main.exe --arena NegamaxV1 AlphaBetaV3 --games 40 --think-ms 200 --threads 4
-.\main.exe --arena NegamaxV1 AlphaBetaV3 --games 40 --threads 0      # one thread per core
-.\main.exe --arena NegamaxV1 AlphaBetaV3 --games 40 --time-ms 0      # no clock (debug)
+.\main.exe --arena NegamaxV1 AlphaBetaV4 --games 10 --watch          # watch every game live (1 min/player)
+.\main.exe --arena NegamaxV1 AlphaBetaV4 --games 10 --watch --think-ms 500 --move-delay-ms 150
+.\main.exe --arena NegamaxV1 AlphaBetaV4 --games 10 --time-ms 30000 --increment-ms 1000
+.\main.exe --arena NegamaxV1 AlphaBetaV4 --games 40 --think-ms 200 --threads 4
+.\main.exe --arena NegamaxV1 AlphaBetaV4 --games 40 --threads 0      # one thread per core
+.\main.exe --arena NegamaxV1 AlphaBetaV4 --games 40 --time-ms 0      # no clock (debug)
 ```
 
 ### 4.6 Spectating and parallel games
@@ -324,7 +324,7 @@ with `--threads > 1` and a negative time or increment.
 **Spectator mode (`--watch`).** Games are played sequentially on the main thread with
 `MatchOptions::render = true`, `start_delay_ms = 0`, `move_delay_ms = options.move_delay_ms` and
 `end_delay_ms = options.end_delay_ms`. `MatchManager` prints a per-game header before each rendered
-game (`game 3/20  White=NegamaxV1  Black=AlphaBetaV3  opening 1`) and a result line after it. The
+game (`game 3/20  White=NegamaxV1  Black=AlphaBetaV4  opening 1`) and a result line after it. The
 window is created lazily by `Renderer` and reused between games; closing it mid-run does not abort
 the match (FR-15). `--watch` is rejected when `--threads > 1` (FR-18): one SFML window on the main
 thread shows one game at a time.

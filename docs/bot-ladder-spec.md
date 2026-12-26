@@ -14,8 +14,14 @@ which search with plain negamax and no pruning (see [`bots.md`](bots.md)).
 
 ## 1. Problem statement
 
-The current bots share two fundamental weaknesses:
+The current bots share three fundamental weaknesses:
 
+- **Draw blindness.** A stalemate is scored as a draw because it is a terminal node, but the bots
+  cannot see threefold repetition or the fifty-move rule at all: `Board` does not keep the halfmove
+  clock (`load_fen` discards it, `get_fen` does not emit it) and the bots never receive the game's
+  move history (`Match::positions` and `Match::halfmove_clock` are private to `Match`). The search
+  therefore values a repeating line as if it were a fresh position, and can neither avoid a draw
+  when it is winning nor take one when it is losing.
 - **No pruning.** `NegamaxV1` searches depth 3 and `IterativeDeepeningV2` reaches depth ~3–4 in its
   budget because every node visits every move. Alpha-beta alone typically buys 2–4 extra plies at
   the same cost.
@@ -39,25 +45,29 @@ and without new bot files each step, previous strengths cannot be re-played for 
 | G2 | Each step adds **one technique** (or one tight group), so the arena can attribute the strength change to that addition. |
 | G3 | Every ladder bot is registered in `BotRegistry` and measurable with `main.exe --arena`. |
 | G4 | Each ladder bot scores clearly better than its predecessor in a recorded arena match, and its win is appended to `results/arena_results.csv`. |
-| G5 | The bot order follows the standard engine-improvement order (search pruning → move ordering → quiescence → evaluation → hashing → selective search → refined evaluation). |
+| G5 | The bot order follows the standard engine-improvement order (draw awareness → search pruning → move ordering → quiescence → evaluation → hashing → selective search → refined evaluation). |
+| G6 | Every ladder bot from V3 on scores drawn lines correctly (stalemate, threefold repetition, fifty-move rule) so it avoids handing out draws when winning and takes them when losing. |
 
 ### 2.2 Stretch goals
 
 | # | Goal |
 | --- | --- |
 | S1 | An opening book or small book of lines so the stronger bots avoid repeating the same first moves. |
-| S2 | Internal repetition/50-move awareness in the search (`IterativeDeepening` + history). |
+| S2 | Insufficient-material and dead-position detection in the search (neither `Match` nor the bots detect them today; repetition and fifty-move awareness are required, see V3). |
 | S3 | A uniform "nodes searched" / "depth reached" statistic per move that the arena can report. |
 | S4 | UCI wrapper so the ladder can be run in external GUIs and rating tools. |
 
 ### 2.3 Non-goals
 
 - No NNUE, no machine learning, no external libraries.
-- No rewrite of `Board`: the V7 hashing step is strictly additive (a hash function, not a change to
+- No rewrite of `Board`: the V8 hashing step is strictly additive (a hash function, not a change to
   make/unmake semantics).
-- No change to the `Bot` interface; ladder bots satisfy the existing interface like the current bots.
+- No breaking change to the `Bot` interface: ladder bots satisfy the existing methods, and any new
+  hook (such as `set_game_history`, added by V3) is an additive virtual with a default no-op body,
+  exactly like `set_time_control`.
 - No change to `RandomBot`, `NegamaxV1` or `IterativeDeepeningV2` beyond the optional constructor
-  parameter described in the match-manager plan (their behaviour must stay identical).
+  parameter described in the match-manager plan (their behaviour must stay identical; the new hook
+  has a no-op default, so they are untouched).
 
 ---
 
@@ -76,6 +86,7 @@ and without new bot files each step, previous strengths cannot be re-played for 
 | LR-8 | Registered in `bots/BotRegistry.cpp` (`make_default`) so `--list-bots` and `--arena` see it; a section is added to [`bots.md`](bots.md); the module map in [`architecture.md`](architecture.md) and the bot list in `README.md` gain the new bot. |
 | LR-9 | `evaluate` returns centipawn-like values positive for White; mate scores use `MATE_SCORE` (2,000,000,000) minus/plus ply so a faster mate is preferred once search handles distances. |
 | LR-10 | No new `-Wall` warnings; `tests/test_board.exe` keeps passing; `main.exe` with no arguments still runs the legacy game. |
+| LR-11 | **Draw awareness.** A stalemate, a threefold repetition and the fifty-move rule are draws (score `0`). From V3 (`DrawAwareV3`) on, every ladder bot reads the game history and halfmove clock supplied through `Bot::set_game_history`, tracks both inside its own search (resetting the clock on pawn moves, promotions and captures) and scores drawn lines as `0`; checkmate always takes precedence over the fifty-move draw, matching `Match`. |
 
 ---
 
@@ -83,17 +94,42 @@ and without new bot files each step, previous strengths cannot be re-played for 
 
 | Version | Class / files | Addition | Why at this point |
 | --- | --- | --- | --- |
-| V3 | `AlphaBetaV3` (`bots/AlphaBetaV3.h/.cpp`) | Alpha-beta pruning + simple move ordering | Biggest strength-per-line win; everything after it assumes a pruned search |
-| V4 | `KillerV4` (`bots/KillerV4.h/.cpp`) | Killer moves + history heuristic ordering | Ordering only pays off once alpha-beta exists; fewer nodes at equal depth |
-| V5 | `QuiescenceV5` (`bots/QuiescenceV5.h/.cpp`) | Quiescence search (captures/promotions at the horizon) | Needs good capture ordering (V4); removes horizon blunders |
-| V6 | `PieceSquareV6` (`bots/PieceSquareV6.h/.cpp`) | Piece-square tables; evaluation without move generation | Positional knowledge + a much faster leaf evaluation |
-| V7 | `TranspositionV7` (`bots/TranspositionV7.h/.cpp`) | Zobrist hash + transposition table | Needs stable move ordering (V4) and cheap eval (V6) to pay off; reuses work between depths and branches |
-| V8 | `NullMoveV8` (`bots/NullMoveV8.h/.cpp`) | Null-move pruning + late move reductions + PVS | Selective search on top of a correct alpha-beta + TT base |
-| V9 | `EndgameEvalV9` (`bots/EndgameEvalV9.h/.cpp`) | Pawn structure, bishop pair, king safety, tapered evaluation | Refines the evaluation once the search is strong enough to exploit it |
+| V3 | `DrawAwareV3` (`bots/DrawAwareV3.h/.cpp`) | Draw awareness: in-search repetition table, fifty-move counter, `Bot::set_game_history` hook | Must come before pruning/TT: every later score assumes drawn lines evaluate to `0`, and repetition detection is the same position-identity machinery the TT needs |
+| V4 | `AlphaBetaV4` (`bots/AlphaBetaV4.h/.cpp`) | Alpha-beta pruning + simple move ordering | Biggest strength-per-line win; everything after it assumes a pruned search |
+| V5 | `KillerV5` (`bots/KillerV5.h/.cpp`) | Killer moves + history heuristic ordering | Ordering only pays off once alpha-beta exists; fewer nodes at equal depth |
+| V6 | `QuiescenceV6` (`bots/QuiescenceV6.h/.cpp`) | Quiescence search (captures/promotions at the horizon) | Needs good capture ordering (V5); removes horizon blunders |
+| V7 | `PieceSquareV7` (`bots/PieceSquareV7.h/.cpp`) | Piece-square tables; evaluation without move generation | Positional knowledge + a much faster leaf evaluation |
+| V8 | `TranspositionV8` (`bots/TranspositionV8.h/.cpp`) | Zobrist hash + transposition table | Needs stable move ordering (V5) and cheap eval (V7) to pay off; reuses work between depths and branches |
+| V9 | `NullMoveV9` (`bots/NullMoveV9.h/.cpp`) | Null-move pruning + late move reductions + PVS | Selective search on top of a correct alpha-beta + TT base |
+| V10 | `EndgameEvalV10` (`bots/EndgameEvalV10.h/.cpp`) | Pawn structure, bishop pair, king safety, tapered evaluation | Refines the evaluation once the search is strong enough to exploit it |
 
 Each bot keeps everything from its predecessor unless a later row says otherwise.
 
-### V3 — `AlphaBetaV3`: alpha-beta pruning
+### V3 — `DrawAwareV3`: draw awareness
+
+Everything from V2 (same negamax core, evaluation, iterative deepening and clock handling), plus
+correct scoring of the three drawn outcomes:
+
+- **Game-state hook.** `Bot` gains one additive virtual, `set_game_history(const
+  std::vector<std::string>& fens, int halfmove_clock)`, default no-op (like `set_time_control`).
+  `Match::play_game` calls it before every `get_move` with the ordered FEN of every position in the
+  game so far (including the current one) and `Match::halfmove_clock`. Existing bots are unchanged
+  and can ignore it.
+- **Threefold repetition.** The bot keeps a `std::unordered_map<string, int>` position table seeded
+  from the history (one count per FEN) and incremented/decremented around every `move_piece` /
+  `undo_move` in the search, keyed on `board.get_fen()`. A node whose position has occurred three
+  times (including the game history) — or twice inside the search itself — returns score `0`.
+- **Fifty-move rule.** Track the halfmove clock through the search: start from the value from the
+  hook, reset on a pawn move, promotion or capture, increment otherwise; at `>= 100` the position is
+  a draw (`0`). Keep checkmate detection first so a mate on the 100th half-move still wins.
+- **Stalemate.** Already `0` via the terminal `legal_moves == 0 && !in_check` check; keep it and
+  verify it with K+Q vs K / K+R vs K (no stalemate blunders when winning).
+- Performance note: one `get_fen()` per node is slow but correct for this unpruned bot; V8
+  (`TranspositionV8`) replaces the FEN keys with `Board::get_hash()`.
+- Expected: beats V2 and produces fewer `Threefold` / `FiftyMove` draws when winning (and more when
+  losing, because it takes the draw).
+
+### V4 — `AlphaBetaV4`: alpha-beta pruning
 
 - Replace negamax with fail-soft alpha-beta: `search(board, depth, alpha, beta, ...)`.
   Root keeps the iterative-deepening loop (depth 1, 2, … until `move_time_ms` is spent).
@@ -110,9 +146,9 @@ Each bot keeps everything from its predecessor unless a later row says otherwise
   "discard incomplete iteration" rule as V2.
 - Expected: +2–4 plies effective depth within the same budget; comfortably beats V2.
 
-### V4 — `KillerV4`: killer moves and history heuristic
+### V5 — `KillerV5`: killer moves and history heuristic
 
-Everything from V3, plus better move ordering:
+Everything from V4, plus better move ordering:
 
 - **Killer moves**: two slots per ply (`killer_moves[ply][2]`, bounded by the maximum search ply, or
   a fixed array of size `MAX_HISTORY`); a quiet move that causes a beta cutoff is stored in the
@@ -120,16 +156,16 @@ Everything from V3, plus better move ordering:
 - **History heuristic**: `history[from_square][to_square]` bonus added on a beta cutoff by a quiet
   move, with a bonus that prefers deeper cutoffs (e.g. `depth * depth`); halved or reset at the start
   of each `get_move` to keep values fresh.
-- Ordering becomes: previous best move (root, and TT move once V7 exists) → promotions/captures
+- Ordering becomes: previous best move (root, and TT move once V8 exists) → promotions/captures
   (MVV-LVA) → killer moves → quiet moves by `history[from][to]` descending → generation order.
 - Deterministic tie-breaking (`std::stable_sort` or explicit comparison with index as last key) so
   the bot stays deterministic.
-- Expected: measurably fewer nodes for the same depth (record nodes at a fixed depth vs V3), and a
-  higher score against V3 at equal time.
+- Expected: measurably fewer nodes for the same depth (record nodes at a fixed depth vs V4), and a
+  higher score against V4 at equal time.
 
-### V5 — `QuiescenceV5`: quiescence search
+### V6 — `QuiescenceV6`: quiescence search
 
-Everything from V4, plus:
+Everything from V5, plus:
 
 - When `depth == 0`, call `quiesce(board, alpha, beta)` instead of `evaluate()` directly:
   - `stand_pat = evaluate(board)` (side-to-move relative); if `stand_pat >= beta` return it;
@@ -140,12 +176,12 @@ Everything from V4, plus:
     (LR-6); a "delta pruning" guard is optional.
   - Mate/stalemate: if no legal capture exists quiesce returns the stand-pat score; checkmate
     detection stays in the main search (`legal_moves == 0 && in_check`).
-- Ordering for captures in quiescence can reuse V4's MVV-LVA helper.
+- Ordering for captures in quiescence can reuse V5's MVV-LVA helper.
 - Expected: the bot stops hanging pieces at the horizon; the largest single jump after alpha-beta.
 
-### V6 — `PieceSquareV6`: piece-square tables
+### V7 — `PieceSquareV7`: piece-square tables
 
-Everything from V5, but the evaluation is replaced:
+Everything from V6, but the evaluation is replaced:
 
 - `evaluate` = material (`get_piece_value` per piece from `board.mailbox`) + piece-square-table value
   for each piece, plus a small king-safety term if desired (the king PST covers castled placement).
@@ -160,9 +196,9 @@ Everything from V5, but the evaluation is replaced:
 - Terminal detection stays in the search (`legal_moves == 0`), not in `evaluate`; the `evaluate`
   doc comment must be updated accordingly.
 
-### V7 — `TranspositionV7`: Zobrist hashing and transposition table
+### V8 — `TranspositionV8`: Zobrist hashing and transposition table
 
-Everything from V6, plus:
+Everything from V7, plus:
 
 - **`core/Zobrist.h/.cpp`** (new, additive; `core/` stays free of bot dependencies): a fixed table of
   pseudo-random 64-bit keys for `(piece, square)`, side to move, castling rights and en passant
@@ -183,11 +219,11 @@ Everything from V6, plus:
     old_depth`, or when the key matches (always refresh);
   - **mate-score normalisation**: store `score` ply-adjusted (e.g. `MATE_SCORE - distance`) and undo
     it on probe, otherwise mates are reported at the wrong distance.
-- Expected: fewer nodes at fixed depth, deeper search in the same time, clear win over V6.
+- Expected: fewer nodes at fixed depth, deeper search in the same time, clear win over V7.
 
-### V8 — `NullMoveV8`: selective search
+### V9 — `NullMoveV9`: selective search
 
-Everything from V7, plus the standard selective-search trio:
+Everything from V8, plus the standard selective-search trio:
 
 - **Null-move pruning**: when `depth >= 3`, not in check, the side to move has a non-pawn piece and
   the previous move was not a null move, make a "null move" (flip the side to move without moving a
@@ -201,11 +237,11 @@ Everything from V7, plus the standard selective-search trio:
 - **Principal variation search (PVS)**: after the first move, search the rest with a zero window
   `(alpha, alpha + 1)` and re-search at full window on a fail-high.
 - Keep the clock check inside every loop (LR-6).
-- Expected: another 1–2 plies effective depth; beats V7.
+- Expected: another 1–2 plies effective depth; beats V8.
 
-### V9 — `EndgameEvalV9`: refined, tapered evaluation
+### V10 — `EndgameEvalV10`: refined, tapered evaluation
 
-Everything from V8, plus an evaluation upgrade on top of the V6 piece-square tables:
+Everything from V9, plus an evaluation upgrade on top of the V7 piece-square tables:
 
 - **Pawn structure**: doubled pawns (per extra pawn on a file), isolated pawns, passed pawns with a
   rank-based bonus (bonus grows as the pawn advances); computed from the pawn bitboards if exposed
@@ -219,12 +255,12 @@ Everything from V8, plus an evaluation upgrade on top of the V6 piece-square tab
 - Optional cheap mobility from attack masks (using `square_mobility` per piece) only if the leaf
   cost stays acceptable — measure before keeping.
 - Add a tempo bonus (+10–20 for the side to move).
-- Expected: better endgame and positional play; beats V8.
+- Expected: better endgame and positional play; beats V9.
 
-### Optional V10 (stretch, not required by this initiative)
+### Optional V11 (stretch, not required by this initiative)
 
-- Opening book + search-side repetition avoidance (avoid immediate threefold draws when winning;
-  S1/S2).
+- Opening book (S1).
+- Insufficient-material / dead-position detection in the search (S2).
 - Aspiration windows in iterative deepening (narrow window around the previous score, widen on
   fail).
 - Extensions (check extension, singular extension) and futility pruning.
@@ -238,8 +274,9 @@ Every ladder bot is evaluated with the match manager:
 
 ```powershell
 make
-.\main.exe --arena IterativeDeepeningV2 AlphaBetaV3 --games 40 --think-ms 200
-.\main.exe --arena AlphaBetaV3 KillerV4 --games 40 --think-ms 200
+.\main.exe --arena IterativeDeepeningV2 DrawAwareV3 --games 40 --think-ms 200
+.\main.exe --arena DrawAwareV3 AlphaBetaV4 --games 40 --think-ms 200
+.\main.exe --arena AlphaBetaV4 KillerV5 --games 40 --think-ms 200
 ```
 
 - **Time control.** The arena plays every game with a per-player clock that defaults to **1 minute
@@ -263,22 +300,27 @@ make
 - Secondary, non-game evidence per step (record in the same table):
   - **nodes/s** or **depth reached in 200 ms** from a fixed test position (start position and a
     tactical midgame position), which shows whether a step improved search efficiency;
-  - for ordering-only steps (V4), **nodes at fixed depth** vs the predecessor (should drop);
-  - for evaluation changes (V6, V9), a quick tactical sanity set (does the bot still find a mate
-    in 1 and avoid losing a hanging queen).
+  - for ordering-only steps (V5), **nodes at fixed depth** vs the predecessor (should drop);
+  - for evaluation changes (V7, V10), a quick tactical sanity set (does the bot still find a mate
+    in 1 and avoid losing a hanging queen);
+  - for **V3 (`DrawAwareV3`)**, the count of `Threefold` and `FiftyMove` results in the
+    `--verbose` arena output (a winning V3 should draw fewer games by repetition/fifty-move than
+    V2) and the four draw-awareness scenarios in the plan's Phase 1 verification (break a
+    repetition when winning, take one when losing, reset a near-100 halfmove clock, no K+Q/K+R
+    stalemate blunder).
 
 ---
 
 ## 6. Acceptance criteria
 
-1. For every step V3–V9: the bot exists in its own `bots/<Class>.h/.cpp` pair, is registered in
+1. For every step V3–V10: the bot exists in its own `bots/<Class>.h/.cpp` pair, is registered in
    `BotRegistry`, is listed by `main.exe --list-bots`, and is documented in `docs/bots.md`
    (section per bot, plus a row in the ladder results table).
 2. Each step beats its predecessor in a recorded arena match with the score threshold above, and
    the appended row is visible in `main.exe --show-records`.
 3. Every ladder bot returns legal moves only; an arena run shows no `NoLegalMove` terminations and
    no hangs (time checks honoured).
-4. `make` builds without new warnings, `tests/test_board.exe` still passes (especially after the V7
+4. `make` builds without new warnings, `tests/test_board.exe` still passes (especially after the V8
    `Board::get_hash` addition), and `main.exe` with no arguments still plays the legacy game.
 5. `docs/bots.md`, `docs/architecture.md` (module map) and `README.md` (bot list) list every new
    bot; the ladder results table in `docs/bots.md` has one row per step with real measured numbers.
@@ -296,10 +338,12 @@ make
 | **History heuristic noise** | History values grow unbounded and overflow or drown MVV-LVA | Cap/age values (halve at move start or use a bounded bonus); keep captures before killers in ordering |
 | **Zobrist hash incomplete** | A hash missing side-to-move, castling rights or en passant causes false TT hits and illegal/bizarre moves | Include all four components; add a test that positions differing only in each component hash differently; never hash only the placement |
 | **TT entry size / collision** | Wrong replacement or stale entries silently corrupt search results | Verify the stored 64-bit key on probe; use exact hits only up to stored depth; replace on `depth >= stored`; keep the TT per bot instance |
-| **Copy-paste drift between snapshots** | Each bot is a copy with one addition; a bug fixed in V5 may still live in V4 | Keep each snapshot frozen as a historical version (like V1/V2); fix forward in the newest bot and note it in the docs |
+| **Copy-paste drift between snapshots** | Each bot is a copy with one addition; a bug fixed in V6 may still live in V5 | Keep each snapshot frozen as a historical version (like V1/V2); fix forward in the newest bot and note it in the docs |
 | **Deterministic identical games** | The arena must vary openings/colours or 40 games would be one game repeated 40 times | Covered by the match manager spec (FR-7/FR-8); always use `--arena` defaults (not `--fen`) for ladder matches |
 | **Clock granularity too coarse** | Checking `high_resolution_clock` at every node is slow; checking only at the root overshoots the budget | Check the clock every N nodes (e.g. 1024) or once per node on a cached counter; discard incomplete iterations |
-| **Evaluation changes silently breaking terminal logic** | V6/V9 remove the mate/stalemate branch from `evaluate`; if the search also drops it, a bot will walk into mate | Keep terminal detection (`legal_moves == 0`) in the search; test a mate-in-1 position per ladder bot |
+| **Evaluation changes silently breaking terminal logic** | V7/V10 remove the mate/stalemate branch from `evaluate`; if the search also drops it, a bot will walk into mate | Keep terminal detection (`legal_moves == 0`) in the search; test a mate-in-1 position per ladder bot |
+| **Draw perception costs too much** | Keying repetition detection on `get_fen()` strings is one FEN serialisation per search node, which is slow at depth and makes the bot weaker in the arena | Measure V3's nodes/s against V2 and record it; V8 replaces the FEN keys with `Board::get_hash()` (`T6.6` of the plan); never drop the draw checks, only speed up the key |
+| **Draw rule ordering differs from `Match`** | `Match` checks checkmate, then the fifty-move rule, then threefold repetition (fifty-move takes precedence) — a bot that tests them in another order can disagree with the referee about the result of a line | Mirror `Match`'s order and reset rule exactly (reset the clock on pawn moves, promotions and captures; checkmate first), and cover the near-100 halfmove-clock scenarios in the Phase 1 verification |
 
 ---
 
