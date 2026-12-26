@@ -141,6 +141,15 @@ class Match {
         /** @brief FEN string of every position seen so far -> occurrence count (threefold repetition). */
         std::unordered_map<string, int> positions;
 
+        /**
+         * @brief FEN of every position the game has had so far, oldest first (starts with the
+         *        starting position, ends with the current position).
+         *
+         * Passed to @ref Bot::set_game_history before every move so draw-aware bots can tell
+         * whether a move completes a threefold repetition.
+         */
+        std::vector<string> position_history;
+
         /** @brief Result of the game: `0` = no winner / draw, or `WHITE` / `BLACK`. */
         int winner = 0;
 

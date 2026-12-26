@@ -76,7 +76,9 @@ MatchResult Match::play_game() {
         this->render_frame(this->options.start_delay_ms);
     }
     // Record the starting position for threefold repetition detection.
-    this->positions[this->board.get_fen()]++;
+    const string starting_fen = this->board.get_fen();
+    this->positions[starting_fen]++;
+    this->position_history.push_back(starting_fen);
 
     // Classify an already-terminal starting position, then run the loop.
     if (!this->board.has_legal_moves()) {
@@ -121,6 +123,9 @@ MatchResult Match::play_game() {
             if (clock_enabled) {
                 mover->set_time_control(mover_remaining, this->options.increment_ms);
             }
+            // Hand the mover the game so far (position history and fifty-move counter) so
+            // draw-aware bots can see repetitions and the halfmove clock.
+            mover->set_game_history(this->position_history, this->halfmove_clock);
             auto move_start = std::chrono::high_resolution_clock::now();
             Move move = mover->get_move(board_clone);
             auto move_end = std::chrono::high_resolution_clock::now();
@@ -161,11 +166,15 @@ MatchResult Match::play_game() {
             if (is_pawn_move || is_capture) this->halfmove_clock = 0;
             else this->halfmove_clock++;
 
+            // Record the new position for the repetition table and the game history.
+            const string current_fen = this->board.get_fen();
+            this->position_history.push_back(current_fen);
+
             // Fifty-move rule takes precedence over threefold repetition.
             bool fifty_move = this->halfmove_clock >= 100;
             if (fifty_move) {
                 result.reason = MatchResultReason::FiftyMove;
-            } else if (++this->positions[this->board.get_fen()] >= 3) {
+            } else if (++this->positions[current_fen] >= 3) {
                 result.reason = MatchResultReason::Threefold;
                 break;
             }

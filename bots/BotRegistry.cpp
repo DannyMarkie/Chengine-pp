@@ -7,6 +7,7 @@
 #include "RandomBot.h"
 #include "NegamaxV1.h"
 #include "IterativeDeepeningV2.h"
+#include "DrawAwareV3.h"
 #include <algorithm>
 
 // Adds (or replaces) a factory under a name.
@@ -50,5 +51,7 @@ BotRegistry BotRegistry::make_default() {
     registry.register_bot("IterativeDeepeningV2", [](int think_time_ms) {
         return new IterativeDeepeningV2(think_time_ms > 0 ? think_time_ms * 30 : 60000, think_time_ms);
     });
+    // Ladder bots (V3+) take the per-move budget directly: 0 = derive it from the clock.
+    registry.register_bot("DrawAwareV3", [](int think_time_ms) { return new DrawAwareV3(think_time_ms); });
     return registry;
 }

@@ -24,6 +24,7 @@ class Match {
         Board board;                                           // loaded from options.start_fen in the constructor
         std::unique_ptr<Renderer> renderer;                    // only created when options.render is true
         std::unordered_map<string, int> positions;             // FEN -> occurrence count
+std::vector<string> position_history;                  // every FEN so far (passed to set_game_history)
         int winner = 0;                                        // 0 = none/draw, WHITE, BLACK
         int halfmove_clock = 0;                                // fifty-move rule counter
         bool window_closed = false;                            // renderer window closed by the user
@@ -78,7 +79,8 @@ struct MatchResult {
 - When rendering: print `Game starting in 2 seconds.` (for the default `start_delay_ms = 2000`),
   draw the initial position (`renderer->update`), sleep `start_delay_ms` and pump events
   (`renderer->poll_events`).
-- Record the starting position: `positions[board.get_fen()]++`.
+- Record the starting position: `positions[board.get_fen()]++` and
+  `position_history.push_back(board.get_fen())`.
 - An already-terminal starting position is classified as `Checkmate` or `Stalemate`.
 
 ### 2. Main loop
@@ -90,6 +92,10 @@ Body of one iteration:
    search on the clone freely; the real game state stays untouched.
 3. **Clock hook** — when `initial_time_ms > 0`, call
    `mover->set_time_control(mover_remaining_ms, increment_ms)` before `get_move`.
+   **History hook** — always call `mover->set_game_history(position_history, halfmove_clock)`
+   before `get_move` with the ordered FEN of every position in the game so far (ending with the
+   current one). The default `Bot::set_game_history` is a no-op, so bots that ignore it are
+   unaffected; the ladder bots from `DrawAwareV3` on use it for repetition and fifty-move awareness.
 4. **Ask the bot for a move** (`bot1` for `WHITE`, `bot2` for `BLACK`) and measure the wall-clock
    duration of `get_move` with `std::chrono::high_resolution_clock`.
 5. **Validate the move** — an empty or illegal move ends the game with `NoLegalMove` and no winner.
@@ -101,7 +107,7 @@ Body of one iteration:
    Otherwise add `increment_ms` to the mover's clock.
 9. **Fifty-move rule** — any pawn move, promotion or capture resets `halfmove_clock` to `0`;
    otherwise it is incremented. Reaching `100` ends the game with `FiftyMove` (draw).
-10. **Threefold repetition** — `++positions[board.get_fen()] >= 3` ends the game with `Threefold`
+10. **Threefold repetition** — `++positions[current_fen] >= 3` ends the game with `Threefold`
     (draw).
 11. **Render** — when rendering is active: `update`, `poll_events`, sleep `move_delay_ms` (if > 0),
     `poll_events` again. If the window was closed (`!renderer->is_open()`), rendering stops for

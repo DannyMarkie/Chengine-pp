@@ -6,7 +6,9 @@
  */
 #ifndef BOT_H
 #define BOT_H
+#include <string>
 #include <utility>
+#include <vector>
 #include "../core/Move.h"
 #include "../core/Board.h"
 
@@ -49,6 +51,20 @@ class Bot {
          * @param increment_ms Increment added after each completed move (may be 0).
         */
         virtual void set_time_control(int remaining_ms, int increment_ms) {}
+
+        /**
+         * @brief Tells the bot about the game so far (draw awareness).
+         *
+         * Called by @ref Match immediately before every move, after @ref set_time_control. The
+         * default implementation is a no-op, so bots that do not care about the draw rules
+         * compile and behave identically. Bots that do (from `DrawAwareV3` on) use the history
+         * to detect threefold repetition and the halfmove clock to detect the fifty-move rule.
+         *
+         * @param fens FEN of every position the game has had so far, oldest first, ending with
+         *        the current position. Each entry is the 4-field FEN produced by `Board::get_fen`.
+         * @param halfmove_clock Half-moves since the last pawn move or capture (fifty-move rule).
+         */
+        virtual void set_game_history(const std::vector<std::string>& fens, int halfmove_clock) {}
 
         /**
          * @brief Searches the position and reports the best move index and its score.
