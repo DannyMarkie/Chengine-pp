@@ -1,2 +1,10 @@
 timestamp,bot_a,bot_b,games,a_wins,b_wins,draws,a_white_wins,a_white_losses,a_black_wins,a_black_losses,time_ms,increment_ms,elapsed_ms
 2026-12-26T19:58:43,NegamaxV1,RandomBot,20,20,0,0,10,0,10,0,60000,0,4741
+2026-12-26T20:21:58,IterativeDeepeningV2,DrawAwareV3,40,18,17,5,11,6,7,11,60000,0,63987
+2026-12-26T20:24:28,DrawAwareV3,AlphaBetaV4,40,0,40,0,0,20,0,20,60000,0,104392
+2026-12-26T20:27:04,AlphaBetaV4,KillerV5,40,17,15,8,2,12,15,3,60000,0,144363
+2026-12-26T20:29:29,KillerV5,QuiescenceV6,40,0,35,5,0,16,0,19,60000,0,133941
+2026-12-26T20:32:39,QuiescenceV6,PieceSquareV7,40,8,25,7,3,11,5,14,60000,0,171778
+2026-12-26T20:35:30,PieceSquareV7,TranspositionV8,40,3,22,15,0,11,3,11,60000,0,155691
+2026-12-26T20:38:15,TranspositionV8,NullMoveV9,40,8,18,14,3,11,5,7,60000,0,123021
+2026-12-26T20:41:26,NullMoveV9,EndgameEvalV10,40,9,21,10,3,10,6,11,60000,0,169058

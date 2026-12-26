@@ -44,7 +44,14 @@ only external dependency is SFML (used for drawing the board, not for chess logi
   bitboards and mailbox together and save castling rights / the en passant square on a fixed-size
   undo stack, so nesting and recursive search work without allocating.
 - **Pluggable bots** — `Bot` is an abstract interface; `RandomBot`, `NegamaxV1` and
-  `IterativeDeepeningV2` ship with the engine.
+  `IterativeDeepeningV2` are the original bots, and the ladder bots `DrawAwareV3`, `AlphaBetaV4`,
+  `KillerV5`, `QuiescenceV6`, `PieceSquareV7`, `TranspositionV8`, `NullMoveV9` and
+  `EndgameEvalV10` form the version ladder (each a snapshot of its predecessor plus one technique).
+- **Draw awareness** — from `DrawAwareV3` on, bots see the position history and halfmove clock
+  through the additive `Bot::set_game_history` hook and score stalemate, threefold repetition and
+  the fifty-move rule as draws.
+- **Zobrist hashing** — `core/Zobrist` (fixed-seed keys) and `Board::get_hash()`, used by
+  `TranspositionV8`'s transposition table and hash-keyed repetition table.
 - **Match runner** — `Match` plays two bots, enforces the fifty-move rule and threefold repetition,
   tracks a per-player clock (default 1 minute in the arena), and optionally renders every position.
 - **Match manager / arena** — `main.exe --arena BotA BotB --games N` plays headless batch games
@@ -226,14 +233,23 @@ Chengine-pp/
 ├── assets/                     Piece sprites (white/black pawn, bishop, knight, rook, queen, king)
 ├── build/                      Generated: objects and .d files per optimisation level (build/O2, build/O0)
 ├── bots/
-│   ├── Bot.h                   Abstract bot interface (incl. set_time_control clock hook)
+│   ├── Bot.h                   Abstract bot interface (incl. set_time_control and set_game_history hooks)
 │   ├── BotRegistry.h/.cpp      Name -> factory catalog; registers the shipped bots
 │   ├── RandomBot.h/.cpp        Plays a random legal move (per-instance mt19937)
 │   ├── NegamaxV1.h/.cpp        Fixed-depth negamax search (depth 3), material + mobility eval
-│   └── IterativeDeepeningV2.h/.cpp  Negamax with iterative deepening, time budget and clock hook
+│   ├── IterativeDeepeningV2.h/.cpp  Negamax with iterative deepening, time budget and clock hook
+│   ├── DrawAwareV3.h/.cpp      V3: draw awareness (repetition, fifty-move rule, stalemate)
+│   ├── AlphaBetaV4.h/.cpp      V4: alpha-beta + MVV-LVA ordering + distance-aware mates
+│   ├── KillerV5.h/.cpp         V5: killer moves + history heuristic
+│   ├── QuiescenceV6.h/.cpp     V6: quiescence search (captures/promotions)
+│   ├── PieceSquareV7.h/.cpp    V7: piece-square tables, no move generation in evaluate
+│   ├── TranspositionV8.h/.cpp  V8: Zobrist hashing + transposition table
+│   ├── NullMoveV9.h/.cpp       V9: null-move pruning + LMR + PVS
+│   └── EndgameEvalV10.h/.cpp   V10: tapered evaluation (pawn structure, bishop pair, king shield)
 ├── core/
 │   ├── Board.h/.cpp            Board state (bitboards + mailbox), move generation, rules (no SFML)
 │   ├── Bitboards.h/.cpp        Attack tables and magic bitboard lookup tables (shared, built once)
+│   ├── Zobrist.h/.cpp          Deterministic Zobrist key table for Board::get_hash()
 │   ├── Renderer.h/.cpp         SFML window, textures and drawing of a Board
 │   ├── Match.h/.cpp            One game: options, structured result, clock, lazy Renderer
 │   ├── MatchManager.h/.cpp     Arena: batch games, parallel workers, CSV results, records display
@@ -310,11 +326,11 @@ moves). The measured numbers are in
   `-O2` builds, the core hot-path clean-up and the legal move generator (Phase 4) are done, and
   Phase 5 (bitboards, magic attack tables and a bitboard legal generator) is in: ~125 M nodes/s on
   the start position at depth 5, ~174 M nodes/s wall clock for the full depth-5 suite (~2.7 s).
-- Alpha-beta pruning and move ordering (currently the search visits every move at every node).
-- Transposition table / Zobrist hashing.
-- Piece-square tables and a smarter evaluation.
-- UCI protocol so an external GUI can drive the engine.
-- Threaded search.
+- Bot ladder: `DrawAwareV3` through `EndgameEvalV10` are implemented (see
+  [`docs/bot-ladder-plan.md`](docs/bot-ladder-plan.md) and the ladder table in
+  [`docs/bots.md`](docs/bots.md)); remaining stretch items are an opening book, insufficient-material
+  detection and UCI.
+- Threaded search inside a single game (the arena already plays whole games in parallel).
 
 See [`docs/bots.md`](docs/bots.md) for where these fit into the existing code.
 

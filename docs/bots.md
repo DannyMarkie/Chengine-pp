@@ -27,6 +27,7 @@ class Bot {
 | --- | --- |
 | `get_move(Board&)` | **Required.** Returns a legal move for `board.turn`, or a default `Move()` (`moved_piece == EMPTY`) when there is none to return. This is what `Match` calls. |
 | `set_time_control(int remaining_ms, int increment_ms)` | Optional clock hook (default no-op). Called by `Match` before each move when a per-player clock is active; clock-aware bots override it and clamp their search budget to `remaining_ms`. |
+| `set_game_history(const std::vector<std::string>& fens, int halfmove_clock)` | Optional draw-awareness hook (default no-op, added by ladder V3). Called by `Match` before every move with the ordered 4-field FEN of every position in the game so far (including the current one) and `Match::halfmove_clock`. Bots that override it can see threefold repetition and the fifty-move rule. |
 | `search(Board&, int start_depth, int depth, Move last_move, int isWhite)` | Returns `{index, score}`: `index` is a position in the **legal** move list (`get_legal_moves`) generated for the root position, `score` is the negamax score of that line from the perspective of the side to move. |
 | `evaluate(Board&)` | Static evaluation of a position in centipawn-like units. Positive is good for White. |
 | `virtual ~Bot()` | Bots are deleted through a `Bot*` by `Match`, so the destructor must be virtual. |
@@ -205,6 +206,79 @@ Byte-for-byte the same evaluation as `NegamaxV1::evaluate` (material + mobility 
 penalty + mate/stalemate detection). The duplication is intentional for now: the two bots are kept
 as independent snapshots so changes to one do not silently change the other. Extracting a shared
 evaluator into `core/` is an obvious refactor.
+
+---
+
+## Draw handling
+
+- **Stalemate** is a terminal node and is scored as a draw (`0`): the `legal_moves == 0 &&
+  !is_in_check` branch in the search. Because a draw is `0`, a winning bot prefers a positive
+  material score over a stalemating move and a losing bot prefers a stalemate over a negative score.
+- **Threefold repetition** and the **fifty-move rule** are visible to the ladder bots from V3
+  (`DrawAwareV3`) on. `Match` hands every bot the ordered position history and its halfmove clock
+  through the additive `Bot::set_game_history(fens, halfmove_clock)` hook before each move (fed by
+  `Match::position_history` and `Match::halfmove_clock`). A draw-aware bot seeds its repetition
+  table from that history, tracks the halfmove clock through its own search (reset on pawn moves,
+  promotions and captures) and scores a drawn line as `0` — checkmate still takes precedence over
+  the fifty-move draw, exactly as the referee does. `RandomBot`, `NegamaxV1` and
+  `IterativeDeepeningV2` ignore the hook, so their behaviour is unchanged.
+- **Insufficient material / dead positions** are not detected anywhere (neither `Match` nor the
+  bots; stretch goal S2 in [`bot-ladder-spec.md`](bot-ladder-spec.md)).
+
+---
+
+## Bot ladder (V3–V10)
+
+The ladder bots are frozen snapshots: each adds one technique to its predecessor and never includes
+or calls it (see [`bot-ladder-spec.md`](bot-ladder-spec.md) and
+[`bot-ladder-plan.md`](bot-ladder-plan.md)). All of them take a per-move budget in the constructor
+(`explicit <Name>(int move_time_ms = 2000)`; `0` = derive it from the clock), override
+`set_time_control` and `set_game_history`, and search with iterative deepening until the budget is
+spent (an interrupted iteration is discarded). Shared behaviour:
+
+- **Draw awareness** (from V3): repetition table seeded from the game history and updated around
+  every make/unmake, halfmove clock tracked through the search; checkmate first, then the
+  fifty-move rule and repetition as `0`.
+- **Clock**: a per-node check of `high_resolution_clock` against the move budget; the budget is
+  `min(explicit, remaining)` with an explicit cap, `remaining / 25` with only a clock, and the
+  explicit cap (or 2000 ms) with no clock.
+- **Interface**: `get_move` drives the iterative deepening over an internal root search that
+  returns a `Move`, and `Bot::search` maps that move back to its index in the root legal move list.
+
+| Bot | Addition over its predecessor |
+| --- | --- |
+| `DrawAwareV3` | V2's plain negamax + draw awareness: an in-search repetition table (`get_fen()` keys) and a halfmove clock seeded from `set_game_history`. |
+| `AlphaBetaV4` | Fail-soft alpha-beta, MVV-LVA-style move ordering (promotions/captures first) and distance-aware mate scores (`MATE_SCORE - ply`). |
+| `KillerV5` | Two killer-move slots per ply plus a `history[from][to]` table, both cleared per move; ordering: promotions/captures → killers → quiet by history → generation order. |
+| `QuiescenceV6` | Quiescence search at the horizon: stand pat plus captures and promotions only, MVV-LVA ordered, capped at 8 plies, clock-checked. |
+| `PieceSquareV7` | Piece-square tables (`PST[7][64]`, Black mirrored with `square ^ 56`); `evaluate` no longer generates moves, so the search checks `legal_moves == 0` at every node. |
+| `TranspositionV8` | `core/Zobrist` + `Board::get_hash()`, a `1 << 18`-entry transposition table (key, depth, score, move, bound, ply-normalised mate scores) and a hash-keyed repetition table. |
+| `NullMoveV9` | Null-move pruning (`depth >= 3`, not in check, non-pawn material, no consecutive null moves, TT probe/store skipped on null nodes), late move reductions and PVS. |
+| `EndgameEvalV10` | Tapered evaluation: middlegame/endgame PSTs interpolated by material phase (0..24), doubled/isolated/passed pawns, bishop pair, pawn-shield king safety and a tempo bonus. |
+
+### Ladder results
+
+Matches use `--arena <previous> <new> --games 40 --think-ms 200` (1 minute per player clock) on the
+built-in opening list; each row is recorded in `results/arena_results.csv`.
+
+| Date | Match (A vs B) | Games | Score % (B) | Result (A–B–draws) | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-26 | baseline `IterativeDeepeningV2` | — | — | — | Depth 4 in 200 ms (start position and Kiwipete), ~201 ms per move |
+| 2026-12-26 | `IterativeDeepeningV2` vs `DrawAwareV3` | 40 | 48.8 % | 18–17–5 | Draw awareness is an enabling step, not a strength gain: equal within noise, below the 60 % target. Recorded row in `results/arena_results.csv` (`A +18 B +17 =5`) |
+| 2026-12-26 | `DrawAwareV3` vs `AlphaBetaV4` | 40 | **100.0 %** | 0–40–0 | Alpha-beta is the biggest jump of the ladder |
+| 2026-12-26 | `AlphaBetaV4` vs `KillerV5` | 40 | 47.5 % | 17–15–8 | Ordering refinement only: a wash at 200 ms, below the 60 % target (no `NoLegalMove`, no `Timeout`) |
+| 2026-12-26 | `KillerV5` vs `QuiescenceV6` | 40 | **93.8 %** | 0–35–5 | Quiescence removes horizon blunders |
+| 2026-12-26 | `QuiescenceV6` vs `PieceSquareV7` | 40 | **71.2 %** | 8–25–7 | One 512-ply `PlyCap` draw (game 17); no illegal moves, no timeouts |
+| 2026-12-26 | `PieceSquareV7` vs `TranspositionV8` | 40 | **73.8 %** | 3–22–15 | 15 draws (TT makes the search draw-aware and drawish); 22 wins to 3 |
+| 2026-12-26 | `TranspositionV8` vs `NullMoveV9` | 40 | **62.5 %** | 8–18–14 | Selective search; null-move nodes skip TT probe/store |
+| 2026-12-26 | `NullMoveV9` vs `EndgameEvalV10` | 40 | **65.0 %** | 9–21–10 | Tapered evaluation (pawn structure, bishop pair, king shield, tempo) |
+
+All ladder games were played at `--think-ms 200` with the default 1-minute-per-player clock and
+`--threads 10` on the built-in opening list. Six of the eight steps clear the 60 % acceptance
+threshold; `DrawAwareV3` and `KillerV5` finish within noise of their predecessors (draw awareness
+and killer ordering add no tactical strength at equal time), which is worth knowing before
+treating every ladder step as a rating jump. The raw rows are in `results/arena_results.csv` and
+can be shown with `main.exe --show-records`.
 
 ---
 

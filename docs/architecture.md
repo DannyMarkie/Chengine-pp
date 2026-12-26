@@ -13,15 +13,24 @@ has been updated".
 | Data model | `core/Pieces.h`, `core/Pieces.cpp` | Piece encoding (colour + type in one int), bit masks, material values |
 | Data model | `core/Move.h`, `core/Move.cpp` | Move value type: start/end square, moved/captured piece, flags |
 | Data model | `core/Bitboards.h`, `core/Bitboards.cpp` | Shared 64-bit attack tables (leaper/pawn/knight/king, rays, between) and magic bitboard lookup tables |
-| Engine | `core/Board.h`, `core/Board.cpp` | Position state (bitboards + mailbox), FEN, move generation, legality, make/unmake, rules |
+| Data model | `core/Zobrist.h`, `core/Zobrist.cpp` | Deterministic Zobrist key table (fixed seed) for `Board::get_hash()`; read-only after start-up |
+| Engine | `core/Board.h`, `core/Board.cpp` | Position state (bitboards + mailbox), FEN, `get_hash()`, move generation, legality, make/unmake, rules |
 | View | `core/Renderer.h`, `core/Renderer.cpp` | SFML window, piece textures and drawing of a `Board` position |
 | Orchestration | `core/Match.h`, `core/Match.cpp` | Plays one game between two bots: options, structured result, per-player clock, lazy `Renderer` |
 | Orchestration | `core/MatchManager.h`, `core/MatchManager.cpp` | Batch arena: N games, openings, parallel workers, CSV append and records display |
-| Players | `bots/Bot.h` | Abstract interface implemented by every bot (including the additive `set_time_control` hook) |
+| Players | `bots/Bot.h` | Abstract interface implemented by every bot (incl. the additive `set_time_control` and `set_game_history` hooks) |
 | Players | `bots/BotRegistry.h`, `bots/BotRegistry.cpp` | Composition root: maps bot names to factories and registers the shipped bots |
 | Players | `bots/RandomBot.*` | Uniform random legal move (per-instance `std::mt19937`; sparring partner / smoke test) |
 | Players | `bots/NegamaxV1.*` | Fixed-depth negamax (depth 3) with material + mobility evaluation |
 | Players | `bots/IterativeDeepeningV2.*` | Negamax with iterative deepening, previous-best-move ordering, time budget, clock hook |
+| Players | `bots/DrawAwareV3.*` | Ladder V3: V2 + draw awareness (threefold repetition, fifty-move rule, stalemate) via `set_game_history` |
+| Players | `bots/AlphaBetaV4.*` | Ladder V4: V3 + fail-soft alpha-beta, MVV-LVA ordering, distance-aware mate scores |
+| Players | `bots/KillerV5.*` | Ladder V5: V4 + killer moves and the history heuristic |
+| Players | `bots/QuiescenceV6.*` | Ladder V6: V5 + quiescence search (captures and promotions) |
+| Players | `bots/PieceSquareV7.*` | Ladder V7: V6 + piece-square tables (no move generation in `evaluate`) |
+| Players | `bots/TranspositionV8.*` | Ladder V8: V7 + Zobrist-keyed transposition table and hash-keyed repetition table |
+| Players | `bots/NullMoveV9.*` | Ladder V9: V8 + null-move pruning, late move reductions, PVS |
+| Players | `bots/EndgameEvalV10.*` | Ladder V10: V9 + tapered evaluation (two PSTs, pawn structure, bishop pair, king shield, tempo) |
 | Entry point | `main.cpp` | CLI parsing: legacy rendered game, `--list-bots`, `--arena`, `--show-records` |
 | Verification | `tests/test_board.cpp` | Perft driver, the six reference positions, `--compare` and `--selftest` |
 | Verification | `tests/BoardReference.h`, `tests/BoardReference.cpp` | Frozen array/ray-walk engine, independent oracle for the bitboard `Board` |
@@ -184,7 +193,17 @@ Each step is described in detail in [`board.md`](board.md).
 - **`Bot::search` returns an index, not a move.** `search` returns
   `{index into the legal move array of the current position, score}`. Callers re-generate the
   legal move list and index into it; `get_move` is the public, move-returning entry point.
-- **Search is unpruned negamax.** There is no alpha-beta yet, so the effective depth is limited.
+- **V1/V2 search is unpruned negamax.** The ladder bots V4+ use alpha-beta with ordering,
+  quiescence, a Zobrist-keyed transposition table and selective search; V1 and V2 stay as the
+  historical baselines. See [`bot-ladder-plan.md`](bot-ladder-plan.md).
+- **Draw awareness lives in the ladder bots (V3+).** `Match` hands every bot the position history
+  and the fifty-move counter through the additive `Bot::set_game_history` hook (fed by
+  `Match::position_history` and `Match::halfmove_clock`); `DrawAwareV3` and every bot after it
+  score stalemate, threefold repetition and the fifty-move rule as `0`. `RandomBot`, `NegamaxV1`
+  and `IterativeDeepeningV2` ignore the hook and keep their original behaviour.
+- **`Board::get_hash()` is computed from scratch.** No incremental hash is kept in
+  `move_piece`/`undo_move`, so perft semantics are untouched; `core/Zobrist` keys are generated once
+  per process from a fixed seed and are read-only afterwards (thread-safe).
 - **`Match` clones the board for the bot.** Each ply the bot receives a `Board` built from the
   current FEN (`Board board_clone(this->board.get_fen(), false)`), which keeps bots from corrupting
   the real game state at the cost of one FEN round-trip per move. `Board` is copyable, so this can
