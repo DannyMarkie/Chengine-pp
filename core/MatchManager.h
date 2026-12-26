@@ -22,6 +22,8 @@ struct ArenaOptions {
     int ply_cap = 512;              ///< Maximum plies per game; 0 = no cap
     string openings_file;           ///< Empty -> built-in opening list
     string start_fen;               ///< Non-empty -> every game from this FEN
+    string book_file;               ///< Polyglot .bin file or directory of books; empty -> auto books/
+    int book_plies = 20;            ///< Max plies played from the opening book; 0 = until out of book
     bool verbose = false;           ///< Print one line per game
     bool watch = false;             ///< Render each game live (forces threads = 1)
     int move_delay_ms = 100;        ///< Watch pacing after each rendered move

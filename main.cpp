@@ -36,6 +36,9 @@ void print_usage() {
     cout << "  --think-ms N         Per-move think cap passed to bots (default 0)" << endl;
     cout << "  --ply-cap N          Max plies per game (default 512; 0 = no cap)" << endl;
     cout << "  --openings FILE      Read opening FENs from FILE (one per line, # comments)" << endl;
+    cout << "  --book PATH          Polyglot .bin book file or directory of .bin books" << endl;
+    cout << "                       (default: books/ directory if it has any .bin files)" << endl;
+    cout << "  --book-plies N       Max plies played from the opening book (default 20; 0 = until out of book)" << endl;
     cout << "  --fen FEN            Play every game from one FEN" << endl;
     cout << "  --results-file PATH  Results CSV path (default results/arena_results.csv)" << endl;
     cout << "  --no-record          Do not append a row to the results file" << endl;
@@ -119,16 +122,18 @@ int main(int argc, char** argv) {
             options.verbose = true;
         } else if (arg == "--watch") {
             options.watch = true;
-        } else if (arg == "--openings" || arg == "--fen" || arg == "--results-file" || arg == "--bot") {
+        } else if (arg == "--openings" || arg == "--fen" || arg == "--results-file" || arg == "--bot" ||
+                   arg == "--book") {
             if (i + 1 >= argc) return usage_error(arg + " needs a value");
             string value = argv[++i];
             if (arg == "--openings") options.openings_file = value;
             else if (arg == "--fen") options.start_fen = value;
             else if (arg == "--results-file") results_file = value;
+            else if (arg == "--book") options.book_file = value;
             else bot_filter = value;
         } else if (arg == "--games" || arg == "--time-ms" || arg == "--increment-ms" ||
                    arg == "--think-ms" || arg == "--ply-cap" || arg == "--move-delay-ms" ||
-                   arg == "--end-delay-ms" || arg == "--threads") {
+                   arg == "--end-delay-ms" || arg == "--threads" || arg == "--book-plies") {
             if (i + 1 >= argc) return usage_error(arg + " needs a value");
             string value = argv[++i];
             int number = 0;
@@ -140,6 +145,7 @@ int main(int argc, char** argv) {
             else if (arg == "--ply-cap") options.ply_cap = number;
             else if (arg == "--move-delay-ms") options.move_delay_ms = number;
             else if (arg == "--end-delay-ms") options.end_delay_ms = number;
+            else if (arg == "--book-plies") options.book_plies = number;
             else options.threads = number;
         } else {
             return usage_error("unknown option '" + arg + "'");
@@ -171,6 +177,7 @@ int main(int argc, char** argv) {
     if (options.ply_cap < 0) return usage_error("--ply-cap must be >= 0");
     if (options.move_delay_ms < 0) return usage_error("--move-delay-ms must be >= 0");
     if (options.end_delay_ms < 0) return usage_error("--end-delay-ms must be >= 0");
+    if (options.book_plies < 0) return usage_error("--book-plies must be >= 0");
     if (options.threads < 0) return usage_error("--threads must be >= 0");
 
     int resolved_threads = options.threads;

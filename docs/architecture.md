@@ -15,10 +15,11 @@ has been updated".
 | Data model | `core/Bitboards.h`, `core/Bitboards.cpp` | Shared 64-bit attack tables (leaper/pawn/knight/king, rays, between) and magic bitboard lookup tables |
 | Data model | `core/Zobrist.h`, `core/Zobrist.cpp` | Deterministic Zobrist key table (fixed seed) for `Board::get_hash()`; read-only after start-up |
 | Engine | `core/Board.h`, `core/Board.cpp` | Position state (bitboards + mailbox), FEN, `get_hash()`, move generation, legality, make/unmake, rules |
-| View | `core/Renderer.h`, `core/Renderer.cpp` | SFML window, piece textures and drawing of a `Board` position |
-| Orchestration | `core/Match.h`, `core/Match.cpp` | Plays one game between two bots: options, structured result, per-player clock, lazy `Renderer` |
-| Orchestration | `core/MatchManager.h`, `core/MatchManager.cpp` | Batch arena: N games, openings, parallel workers, CSV append and records display |
-| Players | `bots/Bot.h` | Abstract interface implemented by every bot (incl. the additive `set_time_control` and `set_game_history` hooks) |
+| View | `core/Renderer.h`, `core/Renderer.cpp` | SFML window, piece textures, legacy board view and the dark spectator layout (sidebar + eval bars) |
+| Orchestration | `core/Match.h`, `core/Match.cpp` | Plays one game between two bots: options, structured result, per-player clock, opening-book moves, lazy `Renderer` |
+| Orchestration | `core/MatchManager.h`, `core/MatchManager.cpp` | Batch arena: N games, openings/Polyglot books, parallel workers, CSV append and records display |
+| Data | `core/OpeningBook.h`, `core/OpeningBook.cpp` | Polyglot `.bin` book reader (single file or directory), Polyglot position hash, weighted move picker |
+| Players | `bots/Bot.h` | Abstract interface implemented by every bot (incl. the additive `set_time_control`, `set_game_history` and `search_info` hooks) |
 | Players | `bots/BotRegistry.h`, `bots/BotRegistry.cpp` | Composition root: maps bot names to factories and registers the shipped bots |
 | Players | `bots/RandomBot.*` | Uniform random legal move (per-instance `std::mt19937`; sparring partner / smoke test) |
 | Players | `bots/NegamaxV1.*` | Fixed-depth negamax (depth 3) with material + mobility evaluation |

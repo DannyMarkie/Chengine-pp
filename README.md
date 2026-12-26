@@ -57,7 +57,12 @@ only external dependency is SFML (used for drawing the board, not for chess logi
 - **Match manager / arena** — `main.exe --arena BotA BotB --games N` plays headless batch games
   with varied openings and alternating colours, records one CSV row per run in
   `results/arena_results.csv`, and `--show-records` displays the history. `--watch` spectates
-  games live in the renderer window; `--threads N` plays games in parallel.
+  games live in the dark match-manager window (sidebar with bot names, wins/draws, search depth
+  and TT hit rate, flanked by `bot A eval` / `bot B eval` bars around the board); `--threads N`
+  plays games in parallel.
+- **Polyglot opening books** — `core/OpeningBook.h/.cpp` reads standard Polyglot `.bin` books
+  (e.g. `gm2001.bin`). Drop a `.bin` into `books/` and it is used automatically, or pass
+  `--book PATH` / `--book-plies N` to control the book file and how deep the game follows it.
 - **Bot registry** — `bots/BotRegistry.h/.cpp` maps bot names to factories; `--list-bots` lists the
   registered bots and the arena selects bots by name.
 - **Renderer** — `core/Renderer.h/.cpp` owns the SFML window, the piece textures and the drawing;
@@ -160,6 +165,7 @@ without pieces (the engine keeps running).
 .\main.exe --show-records                                  # per-run, head-to-head and per-bot tables
 .\main.exe --show-records --bot NegamaxV1                  # filtered to one bot
 .\main.exe --arena NegamaxV1 RandomBot --games 10 --watch  # watch the games live
+.\main.exe --arena IterativeDeepeningV2 AlphaBetaV4 --games 10 --watch --book books\gm2001.bin
 .\main.exe --arena NegamaxV1 NegamaxV1 --games 40 --threads 4 --no-record
 .\main.exe --arena NegamaxV1 RandomBot --games 10 --fen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 ```
@@ -171,6 +177,11 @@ without pieces (the engine keeps running).
   `--no-record` skips the write. Results are append-only and kept in the repository.
 - Openings: a built-in list of six short openings, or `--openings FILE` (one FEN per line,
   `#` comments), or `--fen FEN` for a single position; every FEN is validated before play.
+- Opening book: drop any Polyglot `.bin` (for example `gm2001.bin`) into `books/` and the arena
+  auto-detects it, or pass `--book PATH` (a `.bin` file or a directory of books) and
+  `--book-plies N` (default 20; `0` = until out of book). Book moves are chosen by weighted
+  random draw seeded per game, so games vary while `--threads` runs stay reproducible.
+  `--book books\gm2001.bin` example:
 - `--watch` renders each game sequentially with `--move-delay-ms` / `--end-delay-ms` pacing and
   falls back to headless if the window is closed; it cannot be combined with `--threads > 1`.
 - `--threads N` (default 1, `0` = hardware concurrency) plays up to N games concurrently; for
@@ -251,10 +262,13 @@ Chengine-pp/
 │   ├── Bitboards.h/.cpp        Attack tables and magic bitboard lookup tables (shared, built once)
 │   ├── Zobrist.h/.cpp          Deterministic Zobrist key table for Board::get_hash()
 │   ├── Renderer.h/.cpp         SFML window, textures and drawing of a Board
-│   ├── Match.h/.cpp            One game: options, structured result, clock, lazy Renderer
+│   ├── Match.h/.cpp            One game: options, structured result, clock, book moves, lazy Renderer
 │   ├── MatchManager.h/.cpp     Arena: batch games, parallel workers, CSV results, records display
+│   ├── OpeningBook.h/.cpp      Polyglot .bin reader, Polyglot hash, weighted move picker
 │   ├── Move.h/.cpp             Move value type and move flags
 │   └── Pieces.h/.cpp           Piece encoding, masks and material values
+├── books/
+│   └── README.md               Drop Polyglot .bin opening books here (auto-detected by the arena)
 ├── results/
 │   └── arena_results.csv       Append-only arena results history
 ├── docs/                       Design and usage documentation (see below)
@@ -328,8 +342,8 @@ moves). The measured numbers are in
   the start position at depth 5, ~174 M nodes/s wall clock for the full depth-5 suite (~2.7 s).
 - Bot ladder: `DrawAwareV3` through `EndgameEvalV10` are implemented (see
   [`docs/bot-ladder-plan.md`](docs/bot-ladder-plan.md) and the ladder table in
-  [`docs/bots.md`](docs/bots.md)); remaining stretch items are an opening book, insufficient-material
-  detection and UCI.
+  [`docs/bots.md`](docs/bots.md)); the arena supports Polyglot opening books and the dark
+  spectator view; remaining stretch items are insufficient-material detection and UCI.
 - Threaded search inside a single game (the arena already plays whole games in parallel).
 
 See [`docs/bots.md`](docs/bots.md) for where these fit into the existing code.

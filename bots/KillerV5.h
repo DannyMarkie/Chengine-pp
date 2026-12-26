@@ -53,6 +53,8 @@ class KillerV5 : public Bot {
         std::unordered_map<std::string, int> search_counts;
         /** @brief Halfmove clock at the root of the current search. */
         int root_halfmove_clock;
+        /** @brief Depth of the last completed iterative-deepening iteration (for the display). */
+        int last_search_depth;
         /** @brief Killer-move slots per ply, encoded as `start_square * 64 + end_square`. */
         int killer_moves[MAX_HISTORY][2];
         /** @brief History heuristic score per (from, to) square pair. */
@@ -98,6 +100,8 @@ class KillerV5 : public Bot {
         explicit KillerV5(int move_time_ms = 2000);
         void set_time_control(int remaining_ms, int increment_ms) override;
         void set_game_history(const std::vector<std::string>& fens, int halfmove_clock) override;
+        /** @brief Reports the last completed search depth; TT hit rate is `-1` (no table). */
+        SearchInfo search_info() const override { return { this->last_search_depth, -1 }; }
         Move get_move(Board& board) override;
         /** @brief Interface wrapper: searches @p depth plies and maps the move to its index. */
         std::pair<int, int> search(Board& board, int start_depth, int depth, Move last_move,

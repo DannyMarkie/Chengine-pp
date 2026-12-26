@@ -35,7 +35,8 @@ TranspositionV8::TranspositionV8(int move_time_ms)
     : think_time_ms(0), think_timeout(false), explicit_move_time_ms(move_time_ms),
       clock_remaining_ms(-1), clock_increment_ms(0),
       best_move_last_iteration(), best_move_index(0),
-      game_halfmove_clock(0), root_halfmove_clock(0) {
+      game_halfmove_clock(0), root_halfmove_clock(0),
+      last_search_depth(0), tt_probes(0), tt_hits(0) {
     // The transposition table is allocated once per bot instance (fresh bots are created per game).
     this->table.resize(TT_SIZE);
 }
@@ -48,6 +49,16 @@ void TranspositionV8::set_time_control(int remaining_ms, int increment_ms) {
 void TranspositionV8::set_game_history(const std::vector<std::string>& fens, int halfmove_clock) {
     this->game_history = fens;
     this->game_halfmove_clock = halfmove_clock;
+}
+
+// Reports the last completed depth and the TT hit percentage of the last search.
+SearchInfo TranspositionV8::search_info() const {
+    SearchInfo info;
+    info.depth = this->last_search_depth;
+    if (this->tt_probes > 0) {
+        info.tt_hit_percent = (int)((this->tt_hits * 100) / this->tt_probes);
+    }
+    return info;
 }
 
 // Per-move budget: clamped to the remaining clock; an explicit cap is honoured when given,
@@ -74,6 +85,8 @@ void TranspositionV8::begin_search(Board& board) {
     this->best_move_last_iteration = Move();
     this->repetition.clear();
     this->search_counts.clear();
+    this->tt_probes = 0;
+    this->tt_hits = 0;
     // Killer moves and the history table are per-move state: cleared at the start of each move.
     for (int pile = 0; pile < MAX_HISTORY; pile++) {
         this->killer_moves[pile][0] = 0;
@@ -160,6 +173,7 @@ Move TranspositionV8::get_move(Board& board) {
     int best_index = 0;
     bool found_any = false;
     int depth = 1;
+    this->last_search_depth = 0;
     while (!this->think_timeout && depth < 64) {
         Move iteration_move;
         int iteration_score = 0;
@@ -174,6 +188,7 @@ Move TranspositionV8::get_move(Board& board) {
         this->best_move_last_iteration = iteration_move;
         this->best_move_index = iteration_index;
         found_any = true;
+        this->last_search_depth = depth;
         depth++;
     }
     (void)best_score;
@@ -292,6 +307,8 @@ int TranspositionV8::search_node(Board& board, int depth, int alpha, int beta, i
     // hide a draw or a mate. Mate scores are un-adjusted for the current ply.
     TTEntry& entry = this->table[hash & (TT_SIZE - 1)];
     bool tt_hit = (entry.flag != TT_EMPTY && entry.key == hash);
+    this->tt_probes++;
+    if (tt_hit) this->tt_hits++;
     Move tt_move;
     if (tt_hit) {
         tt_move = entry.best_move;

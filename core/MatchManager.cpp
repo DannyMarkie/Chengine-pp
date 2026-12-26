@@ -7,6 +7,8 @@
 
 #include "MatchManager.h"
 #include "Match.h"
+#include "OpeningBook.h"
+#include "Renderer.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -109,21 +111,43 @@ bool validate_fen(const string& fen, string& error) {
     return true;
 }
 
-// Resolves the opening list: --fen wins over --openings, which wins over the built-ins.
-vector<string> load_openings(const ArenaOptions& options) {
+// Resolved opening source for one run: opening FENs (built-in, --openings or --fen) or a Polyglot
+// opening book played from START_FEN (--book, or a books/ directory that contains .bin files).
+struct OpeningSource {
+    vector<string> openings;   ///< Starting positions (one FEN per entry)
+    OpeningBook book;          ///< Polyglot book; empty when FENs are used
+    bool use_book = false;     ///< True when @ref book supplies the opening moves
+};
+
+// True when @p path is a directory containing at least one .bin file (the books/ auto-detect).
+bool directory_has_bin(const string& path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_directory(path, ec)) return false;
+    for (const fs::directory_entry& entry : fs::directory_iterator(path, ec)) {
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".bin") return true;
+    }
+    return false;
+}
+
+// Resolves the opening source: --fen wins over --openings, which wins over --book. When none of
+// them is given, a `books/` directory containing .bin files is used if present, otherwise the
+// built-in FEN list.
+OpeningSource load_opening_source(const ArenaOptions& options) {
+    OpeningSource source;
     if (!options.start_fen.empty()) {
         string error;
         if (!validate_fen(options.start_fen, error)) {
             throw runtime_error("invalid --fen '" + options.start_fen + "': " + error);
         }
-        return { options.start_fen };
+        source.openings = { options.start_fen };
+        return source;
     }
     if (!options.openings_file.empty()) {
         ifstream input(options.openings_file);
         if (!input.is_open()) {
             throw runtime_error("cannot open openings file '" + options.openings_file + "'");
         }
-        vector<string> openings;
         string line;
         int line_number = 0;
         while (getline(input, line)) {
@@ -138,21 +162,31 @@ vector<string> load_openings(const ArenaOptions& options) {
                 throw runtime_error("invalid opening in '" + options.openings_file + "' line " +
                                     to_string(line_number) + ": '" + trimmed + "' (" + error + ")");
             }
-            openings.push_back(trimmed);
+            source.openings.push_back(trimmed);
         }
-        if (openings.empty()) {
+        if (source.openings.empty()) {
             throw runtime_error("openings file '" + options.openings_file + "' contains no openings");
         }
-        return openings;
+        return source;
     }
-    vector<string> openings = builtin_openings();
-    for (const string& fen : openings) {
+    string book_path = options.book_file;
+    if (book_path.empty() && directory_has_bin("books")) {
+        book_path = "books";
+    }
+    if (!book_path.empty()) {
+        source.book.load_path(book_path);   // throws std::runtime_error on a bad book
+        source.use_book = true;
+        source.openings = { START_FEN };
+        return source;
+    }
+    source.openings = builtin_openings();
+    for (const string& fen : source.openings) {
         string error;
         if (!validate_fen(fen, error)) {
             throw runtime_error("built-in opening is invalid: '" + fen + "' (" + error + ")");
         }
     }
-    return openings;
+    return source;
 }
 
 // Human-readable termination reason used in verbose and watch result lines.
@@ -186,25 +220,45 @@ struct GameOutcome {
 
 // Plays game number g (0-based): resolves the opening and colours from g alone (so the result is
 // independent of scheduling), creates two fresh bots, runs a fresh Match and returns the outcome.
-GameOutcome play_one_game(int g, const ArenaOptions& options, const vector<string>& openings,
-                          const BotCreator& a_creator, const BotCreator& b_creator, bool watch) {
+// @p live_stats (nullptr in headless runs) supplies the spectator sidebar with the bot names and
+// the win/draw totals accumulated before this game.
+GameOutcome play_one_game(int g, const ArenaOptions& options, const OpeningSource& source,
+                          const BotCreator& a_creator, const BotCreator& b_creator, bool watch,
+                          const MatchReport* live_stats, Renderer* shared_renderer) {
     GameOutcome outcome;
     outcome.a_is_white = (g % 2 == 0);
-    outcome.opening_index = (int)((g / 2) % (int)openings.size());
+    outcome.opening_index = (int)((g / 2) % (int)source.openings.size());
 
     Bot* white = (outcome.a_is_white ? a_creator : b_creator)(options.think_time_ms);
     Bot* black = (outcome.a_is_white ? b_creator : a_creator)(options.think_time_ms);
 
     MatchOptions match_options;
-    match_options.start_fen = openings[outcome.opening_index];
+    match_options.start_fen = source.openings[outcome.opening_index];
     match_options.max_plies = options.ply_cap;
     match_options.initial_time_ms = options.time_ms;
     match_options.increment_ms = options.increment_ms;
+    if (source.use_book) {
+        match_options.opening_book = &source.book;
+        match_options.book_max_plies = options.book_plies;
+        // Deterministic per-game seed: game g always follows the same book line, so parallel
+        // runs (--threads) stay reproducible and consecutive games differ.
+        match_options.book_seed = 0x9e3779b97f4a7c15ULL * (uint64_t)(g + 1);
+    }
     if (watch) {
         match_options.render = true;
         match_options.start_delay_ms = 0;
         match_options.move_delay_ms = options.move_delay_ms;
         match_options.end_delay_ms = options.end_delay_ms;
+        match_options.show_spectator = true;
+        match_options.shared_renderer = shared_renderer;
+        match_options.bot_a_name = live_stats ? live_stats->bot_a : string();
+        match_options.bot_b_name = live_stats ? live_stats->bot_b : string();
+        match_options.a_wins = live_stats ? live_stats->a_wins : 0;
+        match_options.draws = live_stats ? live_stats->draws : 0;
+        match_options.b_wins = live_stats ? live_stats->b_wins : 0;
+        match_options.bot_a_is_white = outcome.a_is_white;
+        match_options.game_number = g + 1;
+        match_options.total_games = options.games;
     } else {
         match_options.render = false;
         match_options.start_delay_ms = 0;
@@ -269,13 +323,21 @@ MatchManager::MatchManager(string bot_a_name, BotCreator a_creator,
 
 MatchReport MatchManager::run(const ArenaOptions& options) {
     auto run_start = chrono::high_resolution_clock::now();
-    vector<string> openings = load_openings(options);
+    OpeningSource source = load_opening_source(options);
 
     MatchReport report;
     report.bot_a = this->bot_a_name;
     report.bot_b = this->bot_b_name;
     report.time_ms = options.time_ms;
     report.increment_ms = options.increment_ms;
+
+    if (source.use_book && (options.verbose || options.watch)) {
+        cout << "opening book: " << source.book.source() << " (" << source.book.entry_count()
+             << " entries)";
+        if (options.book_plies > 0) cout << ", first " << options.book_plies << " plies";
+        else cout << ", until out of book";
+        cout << endl;
+    }
 
     int threads = options.threads;
     if (threads == 0) {
@@ -285,22 +347,25 @@ MatchReport MatchManager::run(const ArenaOptions& options) {
     if (threads > options.games) threads = options.games;
 
     if (options.watch) {
-        // Spectator mode: sequential games rendered on the main thread. Once the user closes the
-        // window, the remaining games run headless (FR-15/CR-9).
+        // Spectator mode: sequential games rendered on the main thread in one reused window.
+        // Once the user closes the window, the remaining games run headless (FR-15/CR-9).
+        Renderer spectator_renderer;
         bool window_closed = false;
         for (int g = 0; g < options.games; g++) {
             bool watch_game = !window_closed;
             bool a_is_white = (g % 2 == 0);
-            int opening_index = (int)((g / 2) % (int)openings.size());
+            int opening_index = (int)((g / 2) % (int)source.openings.size());
             string white = a_is_white ? this->bot_a_name : this->bot_b_name;
             string black = a_is_white ? this->bot_b_name : this->bot_a_name;
             if (watch_game) {
                 cout << "game " << (g + 1) << "/" << options.games
                      << "  White=" << white << "  Black=" << black
-                     << "  opening " << opening_index << endl;
+                     << (source.use_book ? string("  book") : "  opening " + to_string(opening_index))
+                     << endl;
             }
-            GameOutcome outcome = play_one_game(g, options, openings,
-                                                this->a_creator, this->b_creator, watch_game);
+            GameOutcome outcome = play_one_game(g, options, source,
+                                                this->a_creator, this->b_creator, watch_game,
+                                                &report, watch_game ? &spectator_renderer : nullptr);
             credit(report, outcome);
             if (watch_game) {
                 cout << "game " << (g + 1) << "/" << options.games
@@ -315,8 +380,9 @@ MatchReport MatchManager::run(const ArenaOptions& options) {
     } else if (threads <= 1) {
         // Sequential headless run.
         for (int g = 0; g < options.games; g++) {
-            GameOutcome outcome = play_one_game(g, options, openings,
-                                                this->a_creator, this->b_creator, false);
+            GameOutcome outcome = play_one_game(g, options, source,
+                                                this->a_creator, this->b_creator, false, nullptr,
+                                                nullptr);
             credit(report, outcome);
             if (options.verbose) {
                 cout << game_line(g, options.games, outcome, this->bot_a_name, this->bot_b_name) << endl;
@@ -333,8 +399,9 @@ MatchReport MatchManager::run(const ArenaOptions& options) {
             while (true) {
                 int g = next_game.fetch_add(1);
                 if (g >= options.games) break;
-                GameOutcome outcome = play_one_game(g, options, openings,
-                                                    this->a_creator, this->b_creator, false);
+                GameOutcome outcome = play_one_game(g, options, source,
+                                                    this->a_creator, this->b_creator, false, nullptr,
+                                                    nullptr);
                 outcomes[g] = outcome;
                 if (options.verbose) {
                     std::lock_guard<std::mutex> lock(output_mutex);

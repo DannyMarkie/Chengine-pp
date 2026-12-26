@@ -19,6 +19,11 @@ class NegamaxV1 : public Bot {
         NegamaxV1() {}
 
         /**
+         * @brief Reports the fixed search depth of 3; TT hit rate is `-1` (no table).
+         */
+        SearchInfo search_info() const override { return { 3, -1 }; }
+
+        /**
          * @brief Searches the position to depth 3 and returns the best move.
          *
          * Calls @ref search with `start_depth = depth = 3`. If the search does not yield a usable

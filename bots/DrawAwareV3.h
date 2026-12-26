@@ -47,6 +47,8 @@ class DrawAwareV3 : public Bot {
         std::unordered_map<std::string, int> search_counts;
         /** @brief Halfmove clock at the root of the current search. */
         int root_halfmove_clock;
+        /** @brief Depth of the last completed iterative-deepening iteration (for the display). */
+        int last_search_depth;
 
         /** @brief Resets per-move state and seeds the repetition table from the game history. */
         void begin_search(Board& board);
@@ -78,6 +80,8 @@ class DrawAwareV3 : public Bot {
         void set_time_control(int remaining_ms, int increment_ms) override;
         /** @brief Stores the game history and halfmove clock used for draw detection. */
         void set_game_history(const std::vector<std::string>& fens, int halfmove_clock) override;
+        /** @brief Reports the last completed search depth; TT hit rate is `-1` (no table). */
+        SearchInfo search_info() const override { return { this->last_search_depth, -1 }; }
         /** @brief Iterative deepening until the budget is spent; returns a legal move. */
         Move get_move(Board& board) override;
         /**

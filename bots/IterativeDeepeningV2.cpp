@@ -23,7 +23,8 @@ namespace {
 IterativeDeepeningV2::IterativeDeepeningV2(int total_time_ms, int explicit_think_ms)
     : think_time_ms(0), think_timeout(false), total_time_ms(total_time_ms),
       best_move_last_iteration(), best_move_index(0),
-      clock_remaining_ms(-1), clock_increment_ms(0), explicit_think_ms(explicit_think_ms) {
+      clock_remaining_ms(-1), clock_increment_ms(0), explicit_think_ms(explicit_think_ms),
+      last_search_depth(0) {
 }
 
 // Stores the clock for the next move. While a clock is set, get_move() derives its per-move
@@ -60,6 +61,7 @@ Move IterativeDeepeningV2::get_move(Board& board) {
     std::pair<int, int> best_move_and_eval = {0, 0};
     bool found_any = false;
     int depth = 1;
+    this->last_search_depth = 0;
     // Think 1 depth deeper every iteration until the allowed think time has been reached.
     while (!this->think_timeout) {
         std::pair<int, int> current = this->search(board, depth, depth, Move(), isWhite);
@@ -74,6 +76,7 @@ Move IterativeDeepeningV2::get_move(Board& board) {
         this->best_move_index = current.first;
         this->best_move_last_iteration = moves[current.first];
         found_any = true;
+        this->last_search_depth = depth - 1;
     }
     if (this->clock_remaining_ms < 0) {
         this->total_time_ms -= (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - this->search_start_time).count();

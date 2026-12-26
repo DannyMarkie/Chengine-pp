@@ -6,6 +6,7 @@
  */
 
 #include "Match.h"
+#include "OpeningBook.h"
 #include "Renderer.h"
 #include <chrono>
 #include <thread>
@@ -19,8 +20,17 @@ Match::Match(Bot* bot1, Bot* bot2, const MatchOptions& options)
 {
     this->board = Board(options.start_fen, options.render);
     if (options.render) {
-        this->renderer = std::make_unique<Renderer>();
+        if (options.shared_renderer != nullptr) {
+            // Reuse the arena's window across watched games (no close/reopen flicker).
+            this->renderer = options.shared_renderer;
+        } else {
+            this->owned_renderer = std::make_unique<Renderer>();
+            this->renderer = this->owned_renderer.get();
+        }
     }
+    // Seed the opening-book RNG from the option so parallel runs stay reproducible per game.
+    uint64_t mixed = options.book_seed ^ (options.book_seed >> 32);
+    this->book_rng.seed((std::mt19937::result_type)(mixed & 0xffffffffULL));
 }
 
 // Bot has a virtual destructor, so deleting through Bot* destroys the concrete bot type.
@@ -35,7 +45,26 @@ void Match::render_frame(int delay_ms) {
     if (!this->renderer || this->window_closed) {
         return;
     }
-    this->renderer->update(this->board);
+    if (this->options.show_spectator) {
+        // Dark match-manager view: sidebar + eval bars around the board.
+        SpectatorInfo info;
+        info.bot_a_name = this->options.bot_a_name;
+        info.bot_b_name = this->options.bot_b_name;
+        info.a_wins = this->options.a_wins;
+        info.draws = this->options.draws;
+        info.b_wins = this->options.b_wins;
+        info.bot_a_is_white = this->options.bot_a_is_white;
+        info.game_number = this->options.game_number;
+        info.total_games = this->options.total_games;
+        info.search_depth = this->last_search_info.depth;
+        info.tt_hit_percent = this->last_search_info.tt_hit_percent;
+        info.eval_cp_white = this->last_eval_white;
+        info.last_move_from = this->last_move_from;
+        info.last_move_to = this->last_move_to;
+        this->renderer->update_spectator(this->board, info);
+    } else {
+        this->renderer->update(this->board);
+    }
     this->renderer->poll_events();
     if (!this->renderer->is_open()) {
         this->window_closed = true;
@@ -117,27 +146,61 @@ MatchResult Match::play_game() {
                 break;
             }
 
-            // Clone the board for the bot; the real game state stays untouched.
-            Board board_clone(this->board.get_fen(), false);
             int mover_remaining = (mover_color == WHITE) ? white_time_ms : black_time_ms;
-            if (clock_enabled) {
-                mover->set_time_control(mover_remaining, this->options.increment_ms);
-            }
-            // Hand the mover the game so far (position history and fifty-move counter) so
-            // draw-aware bots can see repetitions and the halfmove clock.
-            mover->set_game_history(this->position_history, this->halfmove_clock);
             auto move_start = std::chrono::high_resolution_clock::now();
-            Move move = mover->get_move(board_clone);
+            Move move;
+            bool book_move = false;
+
+            // Opening book: while inside the configured book depth, pick a legal book move
+            // instead of asking the bot (weighted choice, seeded per game for reproducibility).
+            if (this->options.opening_book != nullptr &&
+                (this->options.book_max_plies <= 0 || plies < this->options.book_max_plies)) {
+                book_move = this->options.opening_book->pick_move(this->board, this->book_rng, move);
+            }
+            if (!book_move) {
+                // Clone the board for the bot; the real game state stays untouched.
+                Board board_clone(this->board.get_fen(), false);
+                if (clock_enabled) {
+                    mover->set_time_control(mover_remaining, this->options.increment_ms);
+                }
+                // Hand the mover the game so far (position history and fifty-move counter) so
+                // draw-aware bots can see repetitions and the halfmove clock.
+                mover->set_game_history(this->position_history, this->halfmove_clock);
+                move = mover->get_move(board_clone);
+            }
             auto move_end = std::chrono::high_resolution_clock::now();
 
             // A bot must return a legal move. A null or illegal move ends the game without a
-            // winner rather than corrupting the board.
+            // winner rather than corrupting the board. (Book moves are legal by construction,
+            // but the same guard applies to both.)
             if (move.moved_piece == EMPTY || !this->board.move_is_legal(move)) {
                 result.reason = MatchResultReason::NoLegalMove;
                 break;
             }
             this->board.move_piece(move);
             plies++;
+
+            // Record the played squares for the spectator highlight (effective king destination
+            // for castling, since end_square holds the rook's square).
+            this->last_move_from = move.start_square;
+            this->last_move_to = move.end_square;
+            if ((move.flag & Move::Flag::castle) == Move::Flag::castle) {
+                this->last_move_to = (move.end_square > move.start_square)
+                                         ? (move.start_square + 2)
+                                         : (move.start_square - 2);
+            }
+
+            // Feed the spectator display (only when the dark match-manager view is active).
+            if (this->renderer && this->options.show_spectator) {
+                if (!book_move) {
+                    this->last_search_info = mover->search_info();
+                }
+                Bot* eval_bot = (this->board.turn == WHITE) ? this->bot1 : this->bot2;
+                this->last_eval_white = eval_bot->evaluate(this->board);
+                if (this->board.is_checkmate()) {
+                    this->last_eval_white = (this->board.turn == WHITE) ? -2000000000 : 2000000000;
+                }
+            }
 
             // Checkmate stands even if the move used the last of the mover's time.
             if (this->board.is_checkmate()) {
@@ -147,7 +210,8 @@ MatchResult Match::play_game() {
             }
 
             // Per-player clock: charge only the mover, then test the flag before the increment.
-            if (clock_enabled) {
+            // Book moves are free (no bot thought about them).
+            if (!book_move && clock_enabled) {
                 long long elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(move_end - move_start).count();
                 mover_remaining -= (int)elapsed;
                 if (mover_remaining <= 0) {

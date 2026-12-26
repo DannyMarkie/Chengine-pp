@@ -27,7 +27,7 @@ QuiescenceV6::QuiescenceV6(int move_time_ms)
     : think_time_ms(0), think_timeout(false), explicit_move_time_ms(move_time_ms),
       clock_remaining_ms(-1), clock_increment_ms(0),
       best_move_last_iteration(), best_move_index(0),
-      game_halfmove_clock(0), root_halfmove_clock(0) {
+      game_halfmove_clock(0), root_halfmove_clock(0), last_search_depth(0) {
 }
 
 void QuiescenceV6::set_time_control(int remaining_ms, int increment_ms) {
@@ -148,6 +148,7 @@ Move QuiescenceV6::get_move(Board& board) {
     int best_index = 0;
     bool found_any = false;
     int depth = 1;
+    this->last_search_depth = 0;
     while (!this->think_timeout && depth < 64) {
         Move iteration_move;
         int iteration_score = 0;
@@ -162,6 +163,7 @@ Move QuiescenceV6::get_move(Board& board) {
         this->best_move_last_iteration = iteration_move;
         this->best_move_index = iteration_index;
         found_any = true;
+        this->last_search_depth = depth;
         depth++;
     }
     (void)best_score;

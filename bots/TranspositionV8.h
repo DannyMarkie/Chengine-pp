@@ -70,6 +70,11 @@ class TranspositionV8 : public Bot {
         static constexpr size_t TT_SIZE = 1u << 18;
         /** @brief Transposition table allocated once in the constructor. */
         std::vector<TTEntry> table;
+        /** @brief Depth of the last completed iterative-deepening iteration (for the display). */
+        int last_search_depth;
+        /** @brief Transposition-table probes and hits of the last search (for the display). */
+        uint64_t tt_probes;
+        uint64_t tt_hits;
 
         /** @brief Resets per-move state and seeds the repetition table from the game history. */
         void begin_search(Board& board);
@@ -126,6 +131,12 @@ class TranspositionV8 : public Bot {
         explicit TranspositionV8(int move_time_ms = 2000);
         void set_time_control(int remaining_ms, int increment_ms) override;
         void set_game_history(const std::vector<std::string>& fens, int halfmove_clock) override;
+        /**
+         * @brief Reports the last search depth and transposition-table hit rate.
+         *
+         * @return Depth in plies and TT hits as a percentage (or `-1` when no probe was made).
+         */
+        SearchInfo search_info() const override;
         Move get_move(Board& board) override;
         /** @brief Interface wrapper: searches @p depth plies and maps the move to its index. */
         std::pair<int, int> search(Board& board, int start_depth, int depth, Move last_move,

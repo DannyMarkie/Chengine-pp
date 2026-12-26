@@ -16,6 +16,7 @@ per-player clock, and appends one row per run to a CSV results file. See
 .\main.exe --show-records
 .\main.exe --arena NegamaxV1 RandomBot --games 10 --watch
 .\main.exe --arena NegamaxV1 NegamaxV1 --games 40 --threads 4 --no-record
+.\main.exe --arena IterativeDeepeningV2 AlphaBetaV4 --games 10 --watch --book books\gm2001.bin
 ```
 
 With no arguments `main.exe` still plays the legacy rendered `RandomBot` vs `IterativeDeepeningV2`
@@ -43,7 +44,9 @@ game, exactly as before.
 | `--think-ms N` | `0` | Optional per-move think cap passed to the bots; `0` = bot default / clock. |
 | `--ply-cap N` | `512` | Maximum plies per game; `0` = no cap. Reaching it is a draw (`PlyCap`). |
 | `--openings FILE` | built-in list | Read opening FENs from `FILE` (one per line, `#` comments, blank lines skipped). |
-| `--fen FEN` | — | Play every game from one FEN (overrides `--openings`). |
+| `--book PATH` | `books/` if it has `.bin` | Polyglot opening book: a `.bin` file or a directory of `.bin` books (see [Opening book](#opening-book-polyglot-bin)). |
+| `--book-plies N` | `20` | Maximum plies played from the opening book; `0` = follow the book until out of book. |
+| `--fen FEN` | — | Play every game from one FEN (overrides `--openings` and `--book`). |
 | `--results-file PATH` | `results/arena_results.csv` | Results CSV path. |
 | `--no-record` | off | Do not append a row to the results file. |
 | `--verbose` | off | Print one line per game (including the termination reason). |
@@ -59,9 +62,46 @@ non-zero.
 
 ---
 
+## Opening book (Polyglot `.bin`)
+
+The arena can play openings from any standard **Polyglot** `.bin` book (16-byte big-endian
+records, e.g. `gm2001.bin` from
+<https://github.com/ChrisWhittington/polyglot-books>, `performance.bin`, ...). Put the `.bin` file
+in `books/` and it is picked up automatically; or pass `--book PATH` for one file or a directory of
+books:
+
+```powershell
+# Drop gm2001.bin into books\ and run: the book is auto-detected.
+.\main.exe --arena IterativeDeepeningV2 AlphaBetaV4 --games 20 --watch
+
+# Or point at a specific book / directory and limit the book to 12 plies:
+.\main.exe --arena IterativeDeepeningV2 AlphaBetaV4 --games 20 --book books\gm2001.bin --book-plies 12 --verbose
+```
+
+How it works:
+
+- `core/OpeningBook.h/.cpp` computes the **Polyglot** position key (the fixed 781-entry Polyglot
+  random table, not the engine's `Zobrist` keys), looks the position up with a binary search over
+  the sorted entries and converts the stored move to a legal engine `Move` (castling and promotion
+  encoding handled).
+- While inside the book depth (`--book-plies`, default 20, `0` = until out of book) the game plays
+  a book move instead of asking a bot; the bots take over as soon as the position leaves the book.
+  Book moves are free (no clock charged).
+- The move is chosen with a weighted random draw (entries with weight 0 are ignored). The RNG is
+  seeded from the game index (`g`), so every game gets a different line while `--threads` runs stay
+  reproducible for the same game index.
+- Opening source priority: `--fen` > `--openings` > `--book` > `books/` auto-detect > built-in FEN
+  list. The book directory is scanned non-recursively for `*.bin` files (case-sensitive) and all
+  books found are merged.
+- Loading validates that the file size is a multiple of 16 bytes and reports
+  `opening book: <names> (N entries), first P plies` in `--verbose` / `--watch` mode. Invalid
+  paths or books print an error and exit non-zero.
+
+---
+
 ## Openings and colour alternation
 
-Game `g` (0-based) uses `opening_index = (g / 2) % n_openings` and bot A plays White when
+Without `--book`, game `g` (0-based) uses `opening_index = (g / 2) % n_openings` and bot A plays White when
 `g % 2 == 0`, Black when `g % 2 == 1`. Each opening is therefore played twice — once with each
 colour assignment — so deterministic bots do not repeat one game. With an odd game count the last
 unpaired game gives bot A White. `--fen FEN` replaces the opening list with a single position and is
@@ -106,15 +146,29 @@ control is shown in the console summary (`@ 1m+0s`) and stored in the CSV row (`
 
 ## Spectator mode (`--watch`)
 
-`--watch` plays the games sequentially on the main thread and renders each game in the existing
-SFML window:
+`--watch` plays the games sequentially on the main thread and renders each game live in the SFML
+window using the dark match-manager layout:
 
-- no start-up delay, `--move-delay-ms` (default 100 ms) after every rendered move, and
-  `--end-delay-ms` (default 1500 ms) on the final position between games;
-- a per-game header before each game and a result line after it;
-- closing the window during a run stops rendering: the current game and the remaining games
-  finish headless, the results are still recorded and the run exits 0;
+- **Left sidebar** — bot A and bot B name blocks (with cyan/orange accent stripes), the live score
+  (`Bot A wins`, `Draws`, `Bot B wins`, updated between games), `Current search depth` and
+  `TT matches` from the bot that moved last (search depth is tracked by every iterative-deepening
+  bot; TT hit percentage is reported by `TranspositionV8`, `NullMoveV9` and `EndgameEvalV10`, and
+  shown as `n/a` for the others), plus a `Game X / Y` footer.
+- **Evaluation bars** — a `bot A eval` bar left of the board and a `bot B eval` bar right of it,
+  both labelled with the value in pawns from that bot's perspective (or `M`/`-M` for a mate
+  evaluation). The bars are complementary share bars (50% = equal, logistic scaling of the
+  evaluation in centipawns) filled from the bottom in each bot's accent colour, with a 50% tick.
+- **Board** — an 800x800 board in dark slate colours with the last move highlighted.
+- Pacing: no start-up delay, `--move-delay-ms` (default 100 ms) after every rendered move, and
+  `--end-delay-ms` (default 1500 ms) on the final position between games.
+- A per-game header before each game and a result line after it; the opening-book line is printed
+  before the games when a book is active.
+- Closing the window during a run stops rendering: the current game and the remaining games finish
+  headless, the results are still recorded and the run exits 0.
 - `--watch` records exactly the same result fields as a headless run.
+- The legacy no-argument `main.exe` game still uses the original board-only renderer
+  (`Renderer::update`); the dark layout is `Renderer::update_spectator` and is only used by
+  `--watch`.
 
 `--watch` is rejected when `--threads > 1` (one SFML window on the main thread shows one game).
 
@@ -163,8 +217,10 @@ timestamp,bot_a,bot_b,games,a_wins,b_wins,draws,a_white_wins,a_white_losses,a_bl
 
 | File | Responsibility |
 | --- | --- |
-| `core/Match.h/.cpp` | One game: options, structured `MatchResult`, per-player clock, lazy `Renderer` |
-| `core/MatchManager.h/.cpp` | Batch run, opening loading, parallel workers, CSV append, records display |
+| `core/Match.h/.cpp` | One game: options, structured `MatchResult`, per-player clock, opening-book moves, lazy `Renderer` |
+| `core/MatchManager.h/.cpp` | Batch run, opening/book loading, parallel workers, CSV append, records display |
+| `core/OpeningBook.h/.cpp` | Polyglot `.bin` reader, Polyglot position hash, weighted move picker |
+| `core/Renderer.h/.cpp` | SFML window: legacy board view and the dark spectator layout (sidebar + eval bars) |
 | `bots/BotRegistry.h/.cpp` | Name -> factory catalog (`make_default()` registers the shipped bots) |
 | `main.cpp` | Command-line parsing and the no-argument legacy path |
 

@@ -47,6 +47,9 @@ class IterativeDeepeningV2 : public Bot {
         /** @brief Explicit per-move budget from `--think-ms`; `0` = derive from the clock. */
         int explicit_think_ms;
 
+        /** @brief Depth of the last completed iterative-deepening iteration (for the display). */
+        int last_search_depth;
+
     public:
         /**
          * @brief Constructs the bot with a configurable total game budget.
@@ -68,6 +71,13 @@ class IterativeDeepeningV2 : public Bot {
          * @param increment_ms Increment added after each completed move.
         */
         void set_time_control(int remaining_ms, int increment_ms) override;
+
+        /**
+         * @brief Reports the depth of the last completed iterative-deepening iteration.
+         *
+         * @return Search depth in plies and `-1` for the TT hit rate (this bot has no TT).
+         */
+        SearchInfo search_info() const override { return { this->last_search_depth, -1 }; }
 
         /**
          * @brief Searches with iterative deepening until the move's time budget is spent.

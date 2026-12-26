@@ -13,6 +13,14 @@
 #include "../core/Board.h"
 
 /**
+ * @brief Snapshot of the most recent search, for the spectator display.
+ */
+struct SearchInfo {
+    int depth = 0;           ///< Deepest completed search depth in plies (0 = unknown / no search)
+    int tt_hit_percent = -1; ///< Transposition-table hit rate in percent (-1 = not reported)
+};
+
+/**
  * @brief Abstract bot class so that any concrete bot can be passed to a @ref Match.
  *
  * A bot receives a `Board&` to search on. Because the board is passed by reference, search
@@ -65,6 +73,17 @@ class Bot {
          * @param halfmove_clock Half-moves since the last pawn move or capture (fifty-move rule).
          */
         virtual void set_game_history(const std::vector<std::string>& fens, int halfmove_clock) {}
+
+        /**
+         * @brief Reports the most recent search depth and transposition-table hit rate.
+         *
+         * Used by the spectator display of the match manager to show live search statistics.
+         * The default implementation returns `{0, -1}` (unknown depth, no transposition table),
+         * so bots that do not track anything compile and behave identically.
+         *
+         * @return Depth of the last completed search in plies and TT hit percentage (-1 = n/a).
+         */
+        virtual SearchInfo search_info() const { return SearchInfo(); }
 
         /**
          * @brief Searches the position and reports the best move index and its score.

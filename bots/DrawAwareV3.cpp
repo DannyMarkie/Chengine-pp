@@ -28,7 +28,7 @@ DrawAwareV3::DrawAwareV3(int move_time_ms)
     : think_time_ms(0), think_timeout(false), explicit_move_time_ms(move_time_ms),
       clock_remaining_ms(-1), clock_increment_ms(0),
       best_move_last_iteration(), best_move_index(0),
-      game_halfmove_clock(0), root_halfmove_clock(0) {
+      game_halfmove_clock(0), root_halfmove_clock(0), last_search_depth(0) {
 }
 
 void DrawAwareV3::set_time_control(int remaining_ms, int increment_ms) {
@@ -99,6 +99,7 @@ Move DrawAwareV3::get_move(Board& board) {
     std::pair<int, int> best_move_and_eval = {0, 0};
     bool found_any = false;
     int depth = 1;
+    this->last_search_depth = 0;
     while (!this->think_timeout) {
         std::pair<int, int> current = this->negamax(board, depth, depth, 0, isWhite,
                                                     this->root_halfmove_clock, root_fen);
@@ -109,6 +110,7 @@ Move DrawAwareV3::get_move(Board& board) {
         this->best_move_index = current.first;
         this->best_move_last_iteration = moves[current.first];
         found_any = true;
+        this->last_search_depth = depth - 1;
     }
     this->think_timeout = false;
     if (!found_any) {

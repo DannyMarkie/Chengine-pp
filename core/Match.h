@@ -6,7 +6,10 @@
  */
 #ifndef MATCH_H
 #define MATCH_H
+#include <cstdint>
 #include <memory>
+#include <random>
+#include <string>
 #include "../bots/Bot.h"
 #include "Board.h"
 
@@ -14,6 +17,9 @@ using namespace std;
 
 /** @brief Forward declaration so a headless Match never pulls SFML into its includers. */
 class Renderer;
+
+/** @brief Forward declaration; the opening book lives in core/OpeningBook.h. */
+class OpeningBook;
 
 /**
  * @brief Why a game ended.
@@ -51,6 +57,19 @@ struct MatchOptions {
     int end_delay_ms = 10000;      ///< Pause on the final position when rendering
     int initial_time_ms = 0;       ///< Per-player clock; 0 = no clock (legacy default)
     int increment_ms = 0;          ///< Per-move increment added after each completed move
+    const OpeningBook* opening_book = nullptr; ///< Optional Polyglot book played before the bots
+    int book_max_plies = 0;        ///< Max plies taken from the book (<= 0 = until out of book)
+    uint64_t book_seed = 0;        ///< Seed for the book's weighted random choice
+    bool show_spectator = false;   ///< Render the dark match-manager view with sidebar and bars
+    Renderer* shared_renderer = nullptr; ///< Optional caller-owned window reused across watched games
+    string bot_a_name;             ///< Spectator sidebar: name of bot A
+    string bot_b_name;             ///< Spectator sidebar: name of bot B
+    int a_wins = 0;                ///< Spectator sidebar: games won by bot A so far in the run
+    int draws = 0;                 ///< Spectator sidebar: drawn games so far in the run
+    int b_wins = 0;                ///< Spectator sidebar: games won by bot B so far in the run
+    int game_number = 0;           ///< Spectator footer: 1-based index of this game (0 = hide)
+    int total_games = 0;           ///< Spectator footer: total games in the run (0 = hide)
+    bool bot_a_is_white = true;    ///< Spectator: true when bot A plays White in this game
 };
 
 /**
@@ -132,11 +151,18 @@ class Match {
         Board board;
 
         /**
-         * @brief Draws @ref board; created only when @ref options.render is true.
+         * @brief Owns the renderer in single-game mode; null when a shared renderer is used.
          *
          * A headless match keeps this null so no SFML object is ever constructed.
         */
-        std::unique_ptr<Renderer> renderer;
+        std::unique_ptr<Renderer> owned_renderer;
+
+        /**
+         * @brief Renderer used for this game (the owned one or a caller-provided shared one).
+         *
+         * Null when @ref options.render is false (headless).
+        */
+        Renderer* renderer = nullptr;
 
         /** @brief FEN string of every position seen so far -> occurrence count (threefold repetition). */
         std::unordered_map<string, int> positions;
@@ -158,6 +184,21 @@ class Match {
 
         /** @brief Set once the renderer window has been closed by the user. */
         bool window_closed = false;
+
+        /** @brief RNG used to pick weighted moves from @ref MatchOptions::opening_book. */
+        std::mt19937 book_rng;
+
+        /** @brief Search depth / TT hit rate of the bot that moved last (spectator sidebar). */
+        SearchInfo last_search_info;
+
+        /** @brief Last evaluation in centipawns from White's perspective (eval bars). */
+        int last_eval_white = 0;
+
+        /** @brief Origin square of the last move for the spectator highlight (-1 = none). */
+        int last_move_from = -1;
+
+        /** @brief Destination square of the last move for the spectator highlight (-1 = none). */
+        int last_move_to = -1;
 
         /**
          * @brief Draws one frame if rendering is active and pumps the window events.

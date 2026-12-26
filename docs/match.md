@@ -43,6 +43,11 @@ std::vector<string> position_history;                  // every FEN so far (pass
 | `end_delay_ms` | `10000` | Pause on the final position when rendering. |
 | `initial_time_ms` | `0` | Per-player clock in ms; `0` = no clock (legacy default). |
 | `increment_ms` | `0` | Per-move increment added after each completed move. |
+| `opening_book` | `nullptr` | Optional `OpeningBook`; while inside the book depth the game plays weighted legal book moves instead of asking the bots (free of clock charge). |
+| `book_max_plies` | `0` | Max plies taken from the book; `<= 0` = follow the book until out of book. |
+| `book_seed` | `0` | Seed for the book's weighted random choice (per game index in the arena). |
+| `show_spectator` | `false` | Render the dark match-manager layout (`Renderer::update_spectator`) instead of the legacy board view. |
+| `bot_a_name`, `bot_b_name`, `a_wins`, `draws`, `b_wins`, `game_number`, `total_games`, `bot_a_is_white` | empty / `0` / `true` | Values shown in the spectator sidebar (filled by `MatchManager` in `--watch` mode). |
 
 ### Construction and ownership
 
