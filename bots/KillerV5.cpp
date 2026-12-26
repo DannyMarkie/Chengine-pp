@@ -1,0 +1,366 @@
+/**
+ * @file KillerV5.cpp
+ * @brief Implementation of @ref KillerV5.
+ *
+ * Draw state, clock handling and evaluation are copied from @ref DrawAwareV3 (snapshot rule).
+ * The additions are fail-soft alpha-beta, the MVV-LVA move ordering and distance-aware mates.
+ */
+
+#include "KillerV5.h"
+#include <algorithm>
+
+namespace {
+    /** @brief Score used for checkmate, large enough to dominate any material/eval term. */
+    constexpr int MATE_SCORE = 2000000000;
+    /** @brief Initial "worst possible" score; below any real score including -MATE_SCORE. */
+    constexpr int NEG_INF = -2000000001;
+    /** @brief Upper bound of the score range. */
+    constexpr int POS_INF = 2000000001;
+
+    /** @brief Compact key of a move for the killer table (`start * 64 + end`). */
+    int move_key(const Move& move) {
+        return move.start_square * 64 + move.end_square;
+    }
+}
+
+KillerV5::KillerV5(int move_time_ms)
+    : think_time_ms(0), think_timeout(false), explicit_move_time_ms(move_time_ms),
+      clock_remaining_ms(-1), clock_increment_ms(0),
+      best_move_last_iteration(), best_move_index(0),
+      game_halfmove_clock(0), root_halfmove_clock(0) {
+}
+
+void KillerV5::set_time_control(int remaining_ms, int increment_ms) {
+    this->clock_remaining_ms = remaining_ms;
+    this->clock_increment_ms = increment_ms;
+}
+
+void KillerV5::set_game_history(const std::vector<std::string>& fens, int halfmove_clock) {
+    this->game_history = fens;
+    this->game_halfmove_clock = halfmove_clock;
+}
+
+// Per-move budget: clamped to the remaining clock; an explicit cap is honoured when given,
+// otherwise a twenty-fifth of the clock; 2000 ms default when no clock is set.
+int KillerV5::get_think_time() {
+    int budget = 0;
+    if (this->clock_remaining_ms >= 0) {
+        int remaining = this->clock_remaining_ms;
+        if (this->explicit_move_time_ms > 0) budget = std::min(this->explicit_move_time_ms, remaining);
+        else budget = std::min(remaining / 25, remaining);
+    } else {
+        budget = (this->explicit_move_time_ms > 0) ? this->explicit_move_time_ms : 2000;
+    }
+    if (budget < 0) budget = 0;
+    return budget;
+}
+
+// Clears the per-move state and seeds the repetition table with the game history.
+void KillerV5::begin_search(Board& board) {
+    this->think_time_ms = this->get_think_time();
+    this->think_timeout = false;
+    this->search_start_time = std::chrono::high_resolution_clock::now();
+    this->best_move_index = 0;
+    this->best_move_last_iteration = Move();
+    this->repetition.clear();
+    this->search_counts.clear();
+    // Killer moves and the history table are per-move state: cleared at the start of each move.
+    for (int pile = 0; pile < MAX_HISTORY; pile++) {
+        this->killer_moves[pile][0] = 0;
+        this->killer_moves[pile][1] = 0;
+    }
+    for (int from = 0; from < 64; from++) {
+        for (int to = 0; to < 64; to++) {
+            this->history[from][to] = 0;
+        }
+    }
+    for (const std::string& fen : this->game_history) {
+        this->repetition[fen]++;
+    }
+    if (this->game_history.empty()) {
+        this->repetition[board.get_fen()]++;
+        this->root_halfmove_clock = 0;
+    } else {
+        this->root_halfmove_clock = this->game_halfmove_clock;
+    }
+    this->search_counts[board.get_fen()] = 1;
+}
+
+// Draw by repetition: three occurrences including the game history, or two inside the search path.
+bool KillerV5::is_repetition_draw(const std::string& fen) {
+    auto total = this->repetition.find(fen);
+    if (total != this->repetition.end() && total->second >= 3) return true;
+    auto in_search = this->search_counts.find(fen);
+    if (in_search != this->search_counts.end() && in_search->second >= 2) return true;
+    return false;
+}
+
+bool KillerV5::same_move(const Move& a, const Move& b) {
+    return a.start_square == b.start_square && a.end_square == b.end_square &&
+           a.moved_piece == b.moved_piece && a.captured_piece == b.captured_piece &&
+           a.flag == b.flag;
+}
+
+// Ordering: promotions first (by promoted piece value), then captures by MVV-LVA
+// (value of the captured piece - value of the mover), then the two killers for this ply, then
+// quiet moves by history score, ties by generation order (the last key, so the order is total).
+int KillerV5::order_score(const Move& move, int ply) {
+    if ((move.flag & Move::Flag::promote) == Move::Flag::promote) {
+        return 100000 + get_piece_value(move.moved_piece);
+    }
+    if (move.captured_piece != EMPTY) {
+        return 10000 + get_piece_value(move.captured_piece) - get_piece_value(move.moved_piece);
+    }
+    int key = move_key(move);
+    if (ply >= 0 && ply < MAX_HISTORY) {
+        if (this->killer_moves[ply][0] == key) return 5000;
+        if (this->killer_moves[ply][1] == key) return 4000;
+    }
+    int score = this->history[move.start_square][move.end_square];
+    return (score > 3999) ? 3999 : score;
+}
+
+// Collects the moves into `out` sorted by descending ordering score (stable: ties keep the
+// generation order, so the bot stays deterministic).
+int KillerV5::order_moves(const array<Move, 255>& moves, array<OrderedMove, 255>& out, int ply) {
+    int count = 0;
+    for (int i = 0; i < 255; i++) {
+        if (moves[i].moved_piece == EMPTY) break;
+        out[count].index = i;
+        out[count].move = moves[i];
+        out[count].order = this->order_score(moves[i], ply);
+        count++;
+    }
+    std::stable_sort(out.begin(), out.begin() + count,
+                     [](const OrderedMove& a, const OrderedMove& b) { return a.order > b.order; });
+    return count;
+}
+
+// Iterative deepening: search depth 1, 2, 3, ... until the move's budget is spent; an iteration
+// that runs into the timeout is discarded and the deepest completed iteration is played.
+Move KillerV5::get_move(Board& board) {
+    int isWhite = (board.turn == WHITE) ? 1 : -1;
+    array<Move, 255> moves = board.get_legal_moves(board.turn);
+    this->begin_search(board);
+
+    Move best_move;
+    int best_score = 0;
+    int best_index = 0;
+    bool found_any = false;
+    int depth = 1;
+    while (!this->think_timeout && depth < 64) {
+        Move iteration_move;
+        int iteration_score = 0;
+        int iteration_index = 0;
+        bool completed = this->search_root(board, depth, isWhite, iteration_move, iteration_score,
+                                           iteration_index);
+        if (this->think_timeout) break;
+        if (!completed) break;
+        best_move = iteration_move;
+        best_score = iteration_score;
+        best_index = iteration_index;
+        this->best_move_last_iteration = iteration_move;
+        this->best_move_index = iteration_index;
+        found_any = true;
+        depth++;
+    }
+    (void)best_score;
+    (void)best_index;
+    this->think_timeout = false;
+    if (!found_any) {
+        if (moves[0].moved_piece != EMPTY) return moves[0];
+        return Move();
+    }
+    return best_move;
+}
+
+// Root search: orders the moves, searches the previous iteration's best move first, then the
+// rest; a full window is used at the root and the best move's root-list index is returned.
+bool KillerV5::search_root(Board& board, int depth, int isWhite, Move& best_move,
+                               int& best_score, int& best_index) {
+    array<Move, 255> moves = board.get_legal_moves(board.turn);
+    if (moves[0].moved_piece == EMPTY) return false;
+
+    array<OrderedMove, 255> ordered;
+    int count = this->order_moves(moves, ordered, 0);
+
+    // Search the previous best move first when it is still legal.
+    int previous_index = -1;
+    if (this->best_move_last_iteration.moved_piece != EMPTY) {
+        for (int i = 0; i < count; i++) {
+            if (same_move(ordered[i].move, this->best_move_last_iteration)) {
+                previous_index = i;
+                break;
+            }
+        }
+    }
+    int order[255];
+    int order_count = 0;
+    if (previous_index >= 0) order[order_count++] = previous_index;
+    for (int i = 0; i < count; i++) {
+        if (i != previous_index) order[order_count++] = i;
+    }
+
+    int alpha = NEG_INF;
+    int beta = POS_INF;
+    int best = NEG_INF;
+    int best_found_index = -1;
+    for (int k = 0; k < order_count; k++) {
+        const OrderedMove& current = ordered[order[k]];
+        const Move move = current.move;
+        bool pawn_move = ((move.moved_piece & PIECE_MASK) == PAWN) ||
+                         ((move.flag & Move::Flag::promote) == Move::Flag::promote);
+        bool capture = (move.captured_piece != EMPTY);
+        int child_clock = (pawn_move || capture) ? 0 : this->root_halfmove_clock + 1;
+
+        board.move_piece(move);
+        const std::string child_fen = board.get_fen();
+        this->repetition[child_fen]++;
+        this->search_counts[child_fen]++;
+        int score = -this->search_node(board, depth - 1, -beta, -alpha, 1, -isWhite, child_clock,
+                                       child_fen);
+        this->repetition[child_fen]--;
+        this->search_counts[child_fen]--;
+        board.undo_move(move);
+        if (this->think_timeout) return false;
+
+        if (score > best) {
+            best = score;
+            best_found_index = current.index;
+        }
+        if (score > alpha) alpha = score;
+    }
+    if (best_found_index < 0) return false;
+    best_move = moves[best_found_index];
+    best_score = best;
+    best_index = best_found_index;
+    return true;
+}
+
+// Interface wrapper: one search to `depth` plies; start_depth and last_move are ignored.
+std::pair<int, int> KillerV5::search(Board& board, int start_depth, int depth, Move last_move,
+                                         int isWhite) {
+    (void)start_depth;
+    (void)last_move;
+    this->begin_search(board);
+    Move move;
+    int score = 0;
+    int index = 0;
+    if (!this->search_root(board, depth, isWhite, move, score, index)) return {0, 0};
+    return {index, score};
+}
+
+// Fail-soft alpha-beta. At depth 0 the V3 evaluation is used (it also detects mate/stalemate);
+// internal nodes detect terminal positions first, then the draw rules, then search the ordered
+// moves. A beta cutoff stops the loop; the score returned is the best score found (fail-soft).
+int KillerV5::search_node(Board& board, int depth, int alpha, int beta, int ply, int isWhite,
+                              int halfmove_clock, const std::string& fen) {
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::high_resolution_clock::now() - this->search_start_time).count();
+    if (elapsed > this->think_time_ms) {
+        this->think_timeout = true;
+        return 0;
+    }
+
+    if (depth == 0) {
+        int eval = this->evaluate(board);
+        int score_for_mover = (isWhite == 1) ? eval : -eval;
+        if (score_for_mover <= -MATE_SCORE) return -(MATE_SCORE - ply);
+        if (score_for_mover >= MATE_SCORE) return (MATE_SCORE - ply);
+        if (halfmove_clock >= 100) return 0;
+        if (this->is_repetition_draw(fen)) return 0;
+        return score_for_mover;
+    }
+
+    // Terminal positions first so checkmate beats the fifty-move draw, exactly as in Match.
+    array<Move, 255> moves = board.get_legal_moves(board.turn);
+    if (moves[0].moved_piece == EMPTY) {
+        if (board.is_in_check(board.turn)) return -(MATE_SCORE - ply);
+        return 0;
+    }
+    if (halfmove_clock >= 100) return 0;
+    if (this->is_repetition_draw(fen)) return 0;
+
+    array<OrderedMove, 255> ordered;
+    int count = this->order_moves(moves, ordered, ply);
+
+    int best = NEG_INF;
+    for (int i = 0; i < count; i++) {
+        const Move move = ordered[i].move;
+        bool pawn_move = ((move.moved_piece & PIECE_MASK) == PAWN) ||
+                         ((move.flag & Move::Flag::promote) == Move::Flag::promote);
+        bool capture = (move.captured_piece != EMPTY);
+        int child_clock = (pawn_move || capture) ? 0 : halfmove_clock + 1;
+
+        board.move_piece(move);
+        const std::string child_fen = board.get_fen();
+        this->repetition[child_fen]++;
+        this->search_counts[child_fen]++;
+        int score = -this->search_node(board, depth - 1, -beta, -alpha, ply + 1, -isWhite,
+                                       child_clock, child_fen);
+        this->repetition[child_fen]--;
+        this->search_counts[child_fen]--;
+        board.undo_move(move);
+        if (this->think_timeout) return 0;
+
+        if (score > best) best = score;
+        if (score > alpha) alpha = score;
+        if (alpha >= beta) {
+            // Beta cutoff: remember a quiet move (not a capture, not a promotion) as a killer for
+            // this ply and give it history weight.
+            bool quiet = !capture && ((move.flag & Move::Flag::promote) != Move::Flag::promote);
+            if (quiet && ply < MAX_HISTORY) {
+                int key = move_key(move);
+                if (this->killer_moves[ply][0] != key) {
+                    this->killer_moves[ply][1] = this->killer_moves[ply][0];
+                    this->killer_moves[ply][0] = key;
+                }
+                int& h = this->history[move.start_square][move.end_square];
+                h += depth * depth;
+                if (h > 1000000) h = 1000000;
+            }
+            break;
+        }
+    }
+    return best;
+}
+
+// Same evaluation as DrawAwareV3 / IterativeDeepeningV2: material + mobility + king safety.
+int KillerV5::evaluate(Board& board) {
+    int evaluation = 0;
+    array<Move, 255> white_moves = board.get_legal_moves(WHITE);
+    array<Move, 255> black_moves = board.get_legal_moves(BLACK);
+
+    int n_white_moves = 0;
+    for (int i = 0; i < 255; i++) {
+        if (white_moves[i].moved_piece == EMPTY) break;
+        n_white_moves++;
+    }
+    int n_black_moves = 0;
+    for (int i = 0; i < 255; i++) {
+        if (black_moves[i].moved_piece == EMPTY) break;
+        n_black_moves++;
+    }
+
+    if (board.turn == WHITE && n_white_moves == 0) {
+        return board.is_in_check(WHITE) ? -MATE_SCORE : 0;
+    }
+    if (board.turn == BLACK && n_black_moves == 0) {
+        return board.is_in_check(BLACK) ? MATE_SCORE : 0;
+    }
+
+    int mobility = (int)((n_white_moves - n_black_moves) / 10);
+    for (int i = 0; i < 64; i++) {
+        int piece = board.mailbox[i];
+        int offset = ((piece & COLOR_MASK) == WHITE) ? 1 : -1;
+        evaluation += (offset * get_piece_value(piece));
+    }
+
+    int white_king_square = board.get_king_square(WHITE);
+    int black_king_square = board.get_king_square(BLACK);
+    int black_king_mobility = board.square_mobility(black_king_square, BLACK);
+    int white_king_mobility = board.square_mobility(white_king_square, WHITE);
+    mobility -= (int)((white_king_mobility - black_king_mobility) / 6);
+    evaluation += mobility;
+    return evaluation;
+}
