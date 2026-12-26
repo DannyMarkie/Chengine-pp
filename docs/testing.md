@@ -82,6 +82,7 @@ g++ -m64 -O2 -g -Wall -std=c++17 -IC:\SFML-2.6.1\include -o test_board.exe `
 | `--bench` | Fixed benchmark (start position depth 5, Kiwipete depth 4), prints nodes/second |
 | `--selftest` | Cross-check `Board`, the pseudolegal + `move_is_legal` oracle and `BoardReference` on positions 1..6 to depth 4 |
 | `--compare` | Compare `Board` and `BoardReference` `--divide` root splits for positions 1..6, depths 1..D |
+| `--hashtest` | Check `Board::get_hash()`: side to move, castling rights, en passant, FEN clone and two move orders reaching the same position |
 | `--help`, `-h` | Print the usage line and the flag list |
 
 Unknown flags, a missing value, a position outside 1..6 or a depth below 1 print the usage line and

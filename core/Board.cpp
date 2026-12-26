@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <sstream>
 #include "Bitboards.h"
+#include "Zobrist.h"
 
 namespace {
     /**
@@ -305,6 +306,25 @@ string Board::get_fen() {
         fen += "-";
     }
     return fen;
+}
+
+// Zobrist hash of the current position: placement + side to move + castling rights + en passant
+// file. Computed from scratch so the board's make/unmake semantics stay untouched.
+uint64_t Board::get_hash() {
+    uint64_t key = 0;
+    for (int square = 0; square < 64; square++) {
+        int piece = this->mailbox[square];
+        if ((piece & COLOR_MASK) != 0) {
+            key ^= Zobrist::piece(piece, square);
+        }
+    }
+    if ((this->turn & COLOR_MASK) == BLACK) key ^= Zobrist::side();
+    if (this->white_castle_kingside) key ^= Zobrist::castling(0);
+    if (this->white_castle_queenside) key ^= Zobrist::castling(1);
+    if (this->black_castle_kingside) key ^= Zobrist::castling(2);
+    if (this->black_castle_queenside) key ^= Zobrist::castling(3);
+    if (this->en_passant_square >= 0) key ^= Zobrist::en_passant(this->en_passant_square % 8);
+    return key;
 }
 
 // Loads a position from a FEN string. The halfmove clock and fullmove number are parsed but

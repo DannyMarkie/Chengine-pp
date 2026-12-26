@@ -548,5 +548,9 @@ Details:
   `perft-plan.md`.
 - **`Renderer` reads `board.mailbox`.** The bots' evaluation reads `board.mailbox` too; neither
   touches the bitboards directly.
-- **No hash key / Zobrist.** Position equality is checked with `get_fen()` string keys.
+- **`get_hash()` is computed from scratch.** `Board::get_hash()` (with `core/Zobrist`) XORs the
+  keys of the placement, side to move, castling rights and en passant file; no incremental hash is
+  kept in `move_piece`/`undo_move`, so perft semantics and `get_fen()`'s four-field output are
+  untouched. `Match` still uses FEN strings for its repetition table. `tests/test_board.exe
+  --hashtest` checks the hash invariants.
 

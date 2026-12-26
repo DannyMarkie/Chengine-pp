@@ -271,6 +271,21 @@ class Board {
         string get_fen();
 
         /**
+         * @brief Returns the Zobrist hash of the current position.
+         *
+         * XORs the @ref Zobrist keys of every piece on the @ref mailbox, the side-to-move key
+         * (only when Black is to move), the keys of the castling rights that are still set and
+         * the key of the en passant file when an en passant square is set. Computed from
+         * scratch on every call (no incremental state, so `move_piece`/`undo_move` are
+         * untouched); two positions reachable by different move orders hash identically, and
+         * positions differing only in side to move, castling rights or en passant hash
+         * differently.
+         *
+         * @return 64-bit Zobrist key of the position.
+         */
+        uint64_t get_hash();
+
+        /**
          * @brief Calculates the mobility from a square as if a superpiece occupied it.
          *
          * Counts every square reachable by a knight, rook, bishop and king moving from

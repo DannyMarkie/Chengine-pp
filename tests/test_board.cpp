@@ -796,10 +796,74 @@ bool run_compare(int depth) {
 }
 
 /**
+ * @brief Runs the `--hashtest` Zobrist sanity check (added with ladder V8).
+ *
+ * Checks that the hash changes with side to move, castling rights and en passant, that a
+ * Board cloned through its FEN hashes identically, and that the same position reached by two
+ * different move orders hashes identically (which is what makes the transposition table sound).
+ *
+ * @return True when every check passed.
+ */
+bool run_hashtest() {
+    bool ok = true;
+    const string placement = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
+    Board white_start(placement + " w KQkq -", false);
+    Board black_start(placement + " b KQkq -", false);
+    Board no_castling(placement + " w - -", false);
+    Board one_right(placement + " w Kkq -", false);
+    Board en_passant(placement + " w KQkq e3", false);
+
+    struct Check { const char* name; bool passed; };
+    Check checks[] = {
+        { "side to move changes the hash", white_start.get_hash() != black_start.get_hash() },
+        { "castling rights change the hash", white_start.get_hash() != no_castling.get_hash() },
+        { "a single castling right changes the hash", white_start.get_hash() != one_right.get_hash() },
+        { "the en passant square changes the hash", white_start.get_hash() != en_passant.get_hash() },
+    };
+    for (const Check& check : checks) {
+        cout << (check.passed ? "hashtest ok:   " : "hashtest FAIL: ") << check.name << endl;
+        ok = ok && check.passed;
+    }
+
+    Board cloned(white_start.get_fen(), false);
+    bool clone_ok = cloned.get_hash() == white_start.get_hash();
+    cout << (clone_ok ? "hashtest ok:   " : "hashtest FAIL: ") << "a FEN clone hashes identically" << endl;
+    ok = ok && clone_ok;
+
+    auto play = [](Board& board, int from, int to) {
+        array<Move, 255> moves = board.get_legal_moves(board.turn);
+        for (int i = 0; i < 255 && moves[i].moved_piece != EMPTY; i++) {
+            if (moves[i].start_square == from && moves[i].end_square == to) {
+                board.move_piece(moves[i]);
+                return true;
+            }
+        }
+        return false;
+    };
+    // 1.e4 e5 2.Nf3 Nc6 3.Bb5 a6 versus 1.Nf3 Nc6 2.e4 e5 3.Bb5 a6. Both end with a6 (not a
+    // double pawn push), so neither has an en passant square and the final positions are equal.
+    // Squares: e2=52, e4=36, e7=12, e5=28, g1=62, f3=45, b8=1, c6=18, f1=61, b5=25, a7=8, a6=16.
+    Board first(START_FEN, false);
+    Board second(START_FEN, false);
+    bool moves_ok = play(first, 52, 36) && play(first, 12, 28) && play(first, 62, 45) &&
+                    play(first, 1, 18) && play(first, 61, 25) && play(first, 8, 16) &&
+                    play(second, 62, 45) && play(second, 1, 18) && play(second, 52, 36) &&
+                    play(second, 12, 28) && play(second, 61, 25) && play(second, 8, 16);
+    bool order_ok = moves_ok && first.get_fen() == second.get_fen() &&
+                    first.get_hash() == second.get_hash();
+    cout << (order_ok ? "hashtest ok:   " : "hashtest FAIL: ")
+         << "two move orders reaching the same position hash identically" << endl;
+    ok = ok && order_ok;
+
+    cout << (ok ? "Hashtest passed" : "Hashtest failed") << endl;
+    return ok;
+}
+
+/**
  * @brief Prints the usage line and the list of flags.
  */
 void print_usage() {
-    cout << "Usage: test_board [--all | --position N | --bench | --selftest | --compare] [--depth D] [--verbose] [--divide] [--reference] [--array] [--render]" << endl;
+    cout << "Usage: test_board [--all | --position N | --bench | --selftest | --compare | --hashtest] [--depth D] [--verbose] [--divide] [--reference] [--array] [--render]" << endl;
     cout << "  (no arguments)  run the quick perft suite (positions 1..6, shallow depths)" << endl;
     cout << "  --all           run positions 1..6 at the selected depth" << endl;
     cout << "  --position N    run reference position N (1..6)" << endl;
@@ -812,6 +876,7 @@ void print_usage() {
     cout << "  --bench         run the fixed benchmark (start position depth 5, Kiwipete depth 4)" << endl;
     cout << "  --selftest      cross-check Board, the pseudolegal oracle and BoardReference at every node" << endl;
     cout << "  --compare       compare Board and BoardReference --divide splits for positions 1..6, depths 1..D" << endl;
+    cout << "  --hashtest      check Board::get_hash(): side to move, castling, en passant, move order" << endl;
 }
 
 // Entry point: parses the command line and runs the requested driver.
@@ -821,6 +886,7 @@ int main(int argc, char** argv) {
     bool bench = false;
     bool selftest = false;
     bool compare = false;
+    bool hashtest = false;
     int position = 0;
     int depth = 0;
     PerftOptions options;
@@ -867,6 +933,8 @@ int main(int argc, char** argv) {
             options.use_array = true;
         } else if (arg == "--compare") {
             compare = true;
+        } else if (arg == "--hashtest") {
+            hashtest = true;
         } else if (arg == "--render") {
             options.render = true;
             options.use_reference = true;
@@ -878,6 +946,16 @@ int main(int argc, char** argv) {
             print_usage();
             return 2;
         }
+    }
+
+    if (hashtest) {
+        if (run_all || position != 0 || bench || compare || selftest || depth != 0 || options.verbose ||
+            options.divide || options.use_reference || options.use_array) {
+            cout << "--hashtest cannot be combined with other selectors or flags" << endl;
+            print_usage();
+            return 2;
+        }
+        return run_hashtest() ? 0 : 1;
     }
 
     if (selftest) {
